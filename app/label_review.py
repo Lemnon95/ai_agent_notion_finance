@@ -42,10 +42,11 @@ _APPROVAL_VALUES = {"s", "si", "sì", "y", "yes", "x"}
 _VALID_AFTER = (("Poker",), ("Apparamento",))
 
 _INCOME_DIRECTION = re.compile(
-    r"(?<!\w)(?:vint|vinc|preliev|prelevat|entrat|incass)\w*", re.IGNORECASE
+    r"(?<!\w)(?:vint|vinc|preliev|prelevat|entrat|incass)\w*|(?<![\w+-])\+\s*\d", re.IGNORECASE
 )
 _OUTCOME_DIRECTION = re.compile(
-    r"(?<!\w)(?:(?:deposit|ricaric|caricat|uscit)\w*|speso|spesa)(?!\w)", re.IGNORECASE
+    r"(?<!\w)(?:(?:deposit|ricaric|caricat|uscit)\w*|speso|spesa)(?!\w)|(?<![\w+-])-\s*\d",
+    re.IGNORECASE,
 )
 
 

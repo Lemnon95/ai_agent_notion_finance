@@ -404,6 +404,8 @@ def test_unexpected_api_error_is_reported_and_the_batch_continues() -> None:
         ("ricarica pokerstars", (), ("Other Income",)),
         ("ho speso 5 per apparamento conti", (), ("Other Income",)),
         ("apparamento usciti", (), ("Other Income",)),
+        ("apparamento hype +5", ("Needs", "Casa"), ()),
+        ("apparamento hype -5", (), ("Other Income",)),
     ],
 )
 def test_name_pointing_to_the_opposite_side_is_uncertain(
@@ -422,3 +424,11 @@ def test_name_with_both_directions_is_uncertain() -> None:
     )
 
     assert rows[0].verdict == "incerto"
+
+
+def test_iso_date_dash_is_not_an_outgoing_sign() -> None:
+    rows = find_candidates(
+        [_tx("d3", "apparamento 2026-11-30 +5", income=("Other Income",))], _tax()
+    )
+
+    assert rows[0].verdict == "proposta"
