@@ -245,10 +245,12 @@ class NotionGateway:
             ids = [cast(str, r["id"]) for r in rel if r.get("id")]
             titles, missing = self._relation_titles(prop_name, ids)
             resolved[prop_name] = titles
-            # Una relation troncata non e stata letta per intero: la riga e incompleta.
-            extra = ("<troncata>",) if rel_prop.get("has_more") else ()
-            if missing or extra:
-                unresolved[prop_name] = (*missing, *extra)
+            # Una relation troncata non e stata letta per intero: i conti sarebbero parziali, quindi
+            # la lettura fallisce (il report diventa UNKNOWN).
+            if rel_prop.get("has_more"):
+                raise RuntimeError(f"relation {prop_name} troncata nella risposta di Notion")
+            if missing:
+                unresolved[prop_name] = tuple(missing)
 
         url = page.get("url")
         last_edited = page.get("last_edited_time")

@@ -99,8 +99,12 @@ def _load_lines(
 
     gateway = NotionGateway()
     budgets = gateway.read_category_budgets()
-    rows = gateway.query_transactions(start - dt.timedelta(days=1), end + dt.timedelta(days=1))
-    ytd_rows = gateway.query_transactions(dt.date(start.year, 1, 1), end)
+    # Una sola lettura per mese e anno, cosi i due insiemi sono coerenti fra loro.
+    first = min(dt.date(start.year, 1, 1), start - dt.timedelta(days=1))
+    all_rows = gateway.query_transactions(first, end + dt.timedelta(days=1))
+    margin_start = start - dt.timedelta(days=1)
+    rows = [r for r in all_rows if r.date is not None and margin_start <= r.date]
+    ytd_rows = [r for r in all_rows if r.date is not None and r.date.year == start.year]
     undated_rows = gateway.query_transactions(
         dt.date(1900, 1, 1), dt.date(1900, 1, 1), include_undated=True
     )
