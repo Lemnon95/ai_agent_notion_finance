@@ -1,0 +1,42 @@
+# Esempio di configurazione delle regole FinanceGuardian.
+# ATTENZIONE: i valori di questo file sono inventati e servono solo come modello.
+# La configurazione reale va in config/finance_rules.toml (ignorato da git), da adattare ai
+# propri account, categorie e abitudini. I limiti delle categorie non si mettono qui: arrivano
+# solo dalla property Budget del database Outcome in Notion.
+
+[classification]
+transfer_categories      = ["Trasferimento"]
+legacy_categories        = ["Salvadanaio"]
+legacy_accounts          = ["Salvadanaio"]
+ignore_budget_categories = ["Tasse", "Risparmi"]
+
+[tags]
+caffe    = ["caffetteria", "bar"]
+streaming = ["piattaforma video"]
+palestra  = ["palestra"]
+
+[checks]
+poker_hints    = ["tavolo verde", "torneo serale"]
+review_exclude = ["rimborso", "regalo"]
+
+[savings]
+monthly_goal = "250.00"
+annual_goal  = "3000.00"
+
+[[rules]]
+id = "caffe"
+name = "Caffè al bar"
+type = "count_limit"
+filter = { tags_any = ["caffe"] }
+limit = 8
+
+[[rules]]
+id = "streaming"
+name = "Abbonamenti streaming"
+type = "spending_limit"
+filter = { tags_any = ["streaming"] }
+limit = "12.50"
+
+[[budget_exclusions]]
+category = "Abbonamenti"
+tags_any = ["streaming"]

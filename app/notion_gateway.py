@@ -125,6 +125,38 @@ class NotionGateway:
         income = self._list_titles_from_relation("Income")
         return Taxonomy(accounts=accounts, outcome_categories=outcome, income_categories=income)
 
+    def read_category_budgets(self) -> dict[str, Decimal]:
+        """
+        Legge i budget delle categorie Outcome dalla property numerica `Budget`.
+
+        Pagina il database relazionato da `Outcome` e usa il titolo `Name` come chiave. Le pagine
+        con titolo vuoto (dopo strip) o senza un numero `Budget` (property mancante o valore
+        `None`) vengono escluse; i numeri vengono convertiti con `Decimal(str(...))`.
+        """
+        db_id = self._relation_db_id("Outcome")
+        budgets: dict[str, Decimal] = {}
+        cursor: str | None = None
+        while True:
+            q = cast(
+                dict[str, Any],
+                self.client.databases.query(database_id=db_id, start_cursor=cursor, page_size=100),
+            )
+            for page in cast(list[dict[str, Any]], q.get("results", [])):
+                name = self._extract_title(page)
+                if not name:
+                    continue
+                props = cast(dict[str, Any], page.get("properties", {}))
+                budget_prop = cast(dict[str, Any], props.get("Budget") or {})
+                number = budget_prop.get("number")
+                if budget_prop.get("type") != "number" or number is None:
+                    continue
+                budgets[name] = Decimal(str(number))
+            if q.get("has_more") and q.get("next_cursor"):
+                cursor = cast(str, q["next_cursor"])
+                continue
+            break
+        return budgets
+
     # ---------- READ TRANSACTIONS (sola lettura) ----------
 
     @staticmethod
