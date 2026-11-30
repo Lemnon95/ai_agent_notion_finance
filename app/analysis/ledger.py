@@ -66,7 +66,7 @@ def valid_amount(amount: Decimal | None) -> bool:
     return amount is not None and amount.is_finite() and 0 < amount < MAX_AMOUNT
 
 
-def _cents(amount: Decimal) -> Decimal:
+def cents(amount: Decimal) -> Decimal:
     """Importo della riga arrotondato al centesimo (ROUND_HALF_UP), con il contesto locale."""
     with localcontext(_CONTEXT):
         return amount.quantize(CENT, rounding=ROUND_HALF_UP)
@@ -167,7 +167,7 @@ class Ledger:
                 if tx.date is None or entry.direction is None:
                     continue
                 sums = out_by_type if entry.direction == "out" else in_by_type
-                sums[entry.type] += _cents(tx.amount)
+                sums[entry.type] += cents(tx.amount)
             gross_out = sum(out_by_type.values(), zero)
             gross_in = sum(in_by_type.values(), zero)
 
