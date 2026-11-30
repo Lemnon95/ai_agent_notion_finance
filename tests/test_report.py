@@ -196,7 +196,7 @@ def test_anomalies_include_probable_unlabelled_poker() -> None:
 
 
 def test_unknown_report_when_notion_is_unavailable() -> None:
-    r = report(rows=None, ytd=None, undated_count=None)  # type: ignore[arg-type]
+    r = report(rows=None, ytd=None, undated_count=None)
 
     assert r.status == "UNKNOWN"
     assert r.totals is None
