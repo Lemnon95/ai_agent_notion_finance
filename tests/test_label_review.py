@@ -1,4 +1,5 @@
 import datetime as dt
+from collections.abc import Sequence, Set
 from pathlib import Path
 from typing import Any
 
@@ -234,7 +235,7 @@ def test_user_can_approve_uncertain_row_with_proposal_but_not_one_without(
 
 
 class FakeUpdater:
-    def __init__(self, stale: set[str] = frozenset(), failing: set[str] = frozenset()) -> None:
+    def __init__(self, stale: Set[str] = frozenset(), failing: Set[str] = frozenset()) -> None:
         self.calls: list[dict[str, Any]] = []
         self.stale = stale
         self.failing = failing
@@ -243,8 +244,8 @@ class FakeUpdater:
         self,
         page_id: str,
         *,
-        outcome: list[str] | None,
-        income: list[str] | None,
+        outcome: Sequence[str] | None,
+        income: Sequence[str] | None,
         expected_last_edited_time: str,
     ) -> None:
         self.calls.append(
