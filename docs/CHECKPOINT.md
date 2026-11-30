@@ -5,12 +5,12 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passo 3 in `main`, applicazione in attesa di approvazione)
+**Ultimo aggiornamento:** 2026-11-30 (passo 3 completo e applicato; prossimo il passo 4)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. Phase 1: passi 1–3 fatti nel codice; resta da applicare la revisione storica.
+esistente. Phase 1: passi 1–3 fatti; prossimo il passo 4.
 
 Fatto il 2026-11-30:
 
@@ -76,7 +76,14 @@ Numerazione del "Piano Incrementale" nel design.
   dall'utente (modifica manuale del CSV, modifiche concorrenti in Notion nello stesso minuto:
   Notion non ha scritture condizionali). Regola d'uso: anteprima, approvazione e applicazione
   senza toccare Notion nel frattempo; la colonna `prima` permette di tornare indietro.
-- Prossimo: l'utente approva l'elenco delle proposte, poi apply (prima senza conferma).
+- **Applicato il 2026-11-30**: 42 righe aggiornate su 44 proposte (escluse dall'utente le 2
+  "Poker Money to Siviglia" del 2023, probabile trasferimento), nessuna cambiata nel frattempo.
+  Copia del CSV applicato, con le categorie precedenti, in
+  `.tmp/label-review-applied-2026-11-30.csv` (locale).
+
+**Da decidere al passo 4**: le righe storiche di accantonamento mensile registrate come spese
+(`Casa`/`Car`, vedi file locale) gonfiano i report dei mesi passati: lasciarle o rietichettarle
+con lo stesso script di revisione.
 
 **Passo 4 – `app/analysis/`**: `records.py` (`StoredTx` spostato), `ledger.py` con la tabella di
 precedenza, anomalie, test di partizione con fixture sintetica (invarianti nel design).
@@ -98,8 +105,10 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 - Riavviare il bot, se acceso, per caricare il passo 2.
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
 - DB `Accantonamenti`: create `Tagliando`, `Bollo Picanto`, `Assicurazione auto` (quota
-  arrotondata al centesimo). Mancano `Condominio` e `Bankroll Poker`; da chiarire se le righe
-  mensili "assicurazione picanto" sono pagamenti o accantonamenti (cambia le parole chiave).
+  arrotondata al centesimo). Mancano `Condominio` e `Bankroll Poker`.
+- Da dicembre non registrare piu gli accantonamenti mensili (condominio, bollo, tagliando,
+  assicurazione): le quote maturano da sole e una riga con quelle parole verrebbe letta come
+  pagamento dalla busta. Dettagli nel file locale.
 
 ## Problemi Noti
 
