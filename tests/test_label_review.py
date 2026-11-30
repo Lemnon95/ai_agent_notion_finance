@@ -1,5 +1,6 @@
+import csv
 import datetime as dt
-from collections.abc import Sequence, Set
+from collections.abc import Callable, Sequence, Set
 from pathlib import Path
 from typing import Any
 
@@ -201,14 +202,76 @@ def _review_rows() -> list[ReviewRow]:
     )
 
 
-def test_preview_round_trip_approves_only_proposals_by_default(tmp_path: Path) -> None:
+def _edit_csv(path: Path, edit: Callable[[dict[str, str]], dict[str, str] | None]) -> None:
+    """Modifica il CSV come farebbe l'utente; ``edit`` restituisce None per togliere la riga."""
+    with path.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        fields = list(reader.fieldnames or [])
+        rows = [r for r in (edit(dict(row)) for row in reader) if r is not None]
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _approve(*page_ids: str) -> Callable[[dict[str, str]], dict[str, str]]:
+    def edit(row: dict[str, str]) -> dict[str, str]:
+        if row["page_id"] in page_ids:
+            row["approva"] = "s"
+        return row
+
+    return edit
+
+
+def test_fresh_preview_approves_nothing(tmp_path: Path) -> None:
     path = tmp_path / "review.csv"
     write_preview(_review_rows(), path)
 
+    assert read_approved(path) == []
+    with path.open(encoding="utf-8", newline="") as fh:
+        assert all(row["approva"] == "" for row in csv.DictReader(fh))
+
+
+def test_preview_round_trip_of_an_approved_proposal(tmp_path: Path) -> None:
+    path = tmp_path / "review.csv"
+    write_preview(_review_rows(), path)
+    _edit_csv(path, _approve("p1"))
+
     approved = read_approved(path)
 
-    assert [r.page_id for r in approved] == ["p1"]
-    assert approved[0] == _by_id(_review_rows())["p1"]
+    assert approved == [_by_id(_review_rows())["p1"]]
+
+
+def test_round_trip_keeps_names_with_commas_quotes_and_newlines(tmp_path: Path) -> None:
+    name = 'Deposito "PokerStars", bonus\nè ok'
+    rows = find_candidates([_tx("q1", name, outcome=("Wants", "Fun"))], _tax())
+    path = tmp_path / "review.csv"
+    write_preview(rows, path)
+    _edit_csv(path, _approve("q1"))
+
+    assert read_approved(path) == rows
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("lato", "entrata"), ("dopo", "Poker | Fun"), ("dopo", "Wants"), ("page_id", "p1")],
+)
+def test_edited_csv_with_invalid_values_is_refused_before_any_write(
+    tmp_path: Path, field: str, value: str
+) -> None:
+    path = tmp_path / "review.csv"
+    write_preview(_review_rows(), path)
+
+    def edit(row: dict[str, str]) -> dict[str, str]:
+        row["approva"] = "s" if row["dopo"] else ""
+        if row["page_id"] == "x1":
+            row[field] = value  # page_id = "p1" crea un duplicato
+        return row
+
+    _edit_csv(path, edit)
+
+    with pytest.raises(ValueError):
+        read_approved(path)
 
 
 def test_user_can_approve_uncertain_row_with_proposal_but_not_one_without(
@@ -216,15 +279,7 @@ def test_user_can_approve_uncertain_row_with_proposal_but_not_one_without(
 ) -> None:
     path = tmp_path / "review.csv"
     write_preview(_review_rows(), path)
-    lines = path.read_text(encoding="utf-8").splitlines()
-    header = lines[0].split(",")
-    assert header[0] == "approva"
-    # L'utente segna "si" su tutte le righe e toglie l'ok alla proposta.
-    edited = [lines[0]]
-    for line in lines[1:]:
-        value = "" if ",p1," in line else "Sì"
-        edited.append(value + line[line.index(",") :])
-    path.write_text("\n".join(edited) + "\n", encoding="utf-8")
+    _edit_csv(path, _approve("x1", "u1"))
 
     approved = read_approved(path)
 
@@ -235,10 +290,16 @@ def test_user_can_approve_uncertain_row_with_proposal_but_not_one_without(
 
 
 class FakeUpdater:
-    def __init__(self, stale: Set[str] = frozenset(), failing: Set[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        stale: Set[str] = frozenset(),
+        failing: Set[str] = frozenset(),
+        crashing: Set[str] = frozenset(),
+    ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.stale = stale
         self.failing = failing
+        self.crashing = crashing
 
     def update_categories(
         self,
@@ -247,6 +308,8 @@ class FakeUpdater:
         outcome: Sequence[str] | None,
         income: Sequence[str] | None,
         expected_last_edited_time: str,
+        expected_outcome: Sequence[str],
+        expected_income: Sequence[str],
     ) -> None:
         self.calls.append(
             {
@@ -254,12 +317,16 @@ class FakeUpdater:
                 "outcome": outcome,
                 "income": income,
                 "expected": expected_last_edited_time,
+                "expected_outcome": list(expected_outcome),
+                "expected_income": list(expected_income),
             }
         )
         if page_id in self.stale:
             raise StalePageError(page_id)
         if page_id in self.failing:
             raise ValueError("Missing related pages")
+        if page_id in self.crashing:
+            raise RuntimeError("APIResponseError: rate limited")
 
 
 def _approved() -> list[ReviewRow]:
@@ -293,8 +360,12 @@ def test_apply_with_confirm_writes_each_side_and_reports_problems() -> None:
         "outcome": ["Poker"],
         "income": None,
         "expected": EDITED,
+        "expected_outcome": ["Wants", "Fun"],
+        "expected_income": [],
     }
     assert updater.calls[1]["income"] == ["Poker"] and updater.calls[1]["outcome"] is None
+    assert updater.calls[1]["expected_outcome"] == []
+    assert updater.calls[1]["expected_income"] == ["Other Income"]
     assert report.updated == ["p1"]
     assert report.stale == ["p2"]
     assert [page_id for page_id, _ in report.failed] == ["p3"]
@@ -308,3 +379,46 @@ def test_apply_skips_rows_without_proposal() -> None:
 
     assert updater.calls == []
     assert report.updated == []
+
+
+def test_unexpected_api_error_is_reported_and_the_batch_continues() -> None:
+    updater = FakeUpdater(crashing={"p1"})
+
+    report = apply_approved(_approved(), updater, confirm=True)
+
+    assert [page_id for page_id, _ in report.failed] == ["p1"]
+    assert "rate limited" in report.failed[0][1]
+    assert report.updated == ["p2", "p3"]
+
+
+# ---------- direzione nel nome ----------
+
+
+@pytest.mark.parametrize(
+    ("name", "outcome", "income"),
+    [
+        ("Vincita torneo poker", ("Wants", "Fun"), ()),
+        ("prelievo pokerstars", ("Wants",), ()),
+        ("mi sono entrati 5 per apparamento", ("Needs", "Casa"), ()),
+        ("Deposito Snai poker", (), ("Other Income",)),
+        ("ricarica pokerstars", (), ("Other Income",)),
+        ("ho speso 5 per apparamento conti", (), ("Other Income",)),
+        ("apparamento usciti", (), ("Other Income",)),
+    ],
+)
+def test_name_pointing_to_the_opposite_side_is_uncertain(
+    name: str, outcome: tuple[str, ...], income: tuple[str, ...]
+) -> None:
+    rows = find_candidates([_tx("d1", name, outcome=outcome, income=income)], _tax())
+
+    assert len(rows) == 1
+    assert rows[0].verdict == "incerto"
+    assert rows[0].reason
+
+
+def test_name_with_both_directions_is_uncertain() -> None:
+    rows = find_candidates(
+        [_tx("d2", "deposito e prelievo pokerstars", outcome=("Wants",))], _tax()
+    )
+
+    assert rows[0].verdict == "incerto"

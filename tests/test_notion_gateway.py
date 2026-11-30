@@ -457,6 +457,22 @@ def test_query_transactions_last_edited_time_defaults_to_none(monkeypatch: Monke
 EDITED = "2026-11-02T10:15:00.000Z"
 
 
+def _current_page(
+    outcome: tuple[str, ...] = ("out-wants",),
+    income: tuple[str, ...] = (),
+    **fields: Any,
+) -> dict[str, Any]:
+    """Pagina come la restituisce pages.retrieve, con le relation delle categorie."""
+    page: dict[str, Any] = {
+        "id": "tx-1",
+        "last_edited_time": EDITED,
+        "archived": False,
+        "properties": {"Outcome": _rel(*outcome), "Income": _rel(*income)},
+    }
+    page.update(fields)
+    return page
+
+
 def _update_gateway(
     monkeypatch: MonkeyPatch, page: dict[str, Any] | None = None
 ) -> tuple[NotionGateway, FakeClient]:
@@ -468,7 +484,7 @@ def _update_gateway(
             "db-inc": [_page("inc-poker", "Poker"), _page("inc-other", "Other Income")],
         },
     )
-    current = page or {"id": "tx-1", "last_edited_time": EDITED, "archived": False}
+    current = page or _current_page()
     client.pages.retrieve = lambda page_id: current  # type: ignore[attr-defined]
     gateway.read_taxonomy()
     return gateway, client
@@ -478,7 +494,12 @@ def test_update_categories_replaces_outcome_and_clears_income(monkeypatch: Monke
     gateway, client = _update_gateway(monkeypatch)
 
     gateway.update_categories(
-        "tx-1", outcome=["Poker"], income=None, expected_last_edited_time=EDITED
+        "tx-1",
+        outcome=["Poker"],
+        income=None,
+        expected_last_edited_time=EDITED,
+        expected_outcome=["Wants"],
+        expected_income=[],
     )
 
     assert client.pages.updates == [
@@ -496,7 +517,12 @@ def test_update_categories_income_side(monkeypatch: MonkeyPatch) -> None:
     gateway, client = _update_gateway(monkeypatch)
 
     gateway.update_categories(
-        "tx-1", outcome=None, income=["Poker"], expected_last_edited_time=EDITED
+        "tx-1",
+        outcome=None,
+        income=["Poker"],
+        expected_last_edited_time=EDITED,
+        expected_outcome=["Wants"],
+        expected_income=[],
     )
 
     assert client.pages.updates[0]["properties"] == {
@@ -516,19 +542,29 @@ def test_update_categories_enforces_xor_before_writing(
 
     with pytest.raises(ValueError, match="XOR"):
         gateway.update_categories(
-            "tx-1", outcome=outcome, income=income, expected_last_edited_time=EDITED
+            "tx-1",
+            outcome=outcome,
+            income=income,
+            expected_last_edited_time=EDITED,
+            expected_outcome=["Wants"],
+            expected_income=[],
         )
 
     assert client.pages.updates == []
 
 
 def test_update_categories_refuses_page_edited_since_preview(monkeypatch: MonkeyPatch) -> None:
-    page = {"id": "tx-1", "last_edited_time": "2026-11-05T08:00:00.000Z", "archived": False}
+    page = _current_page(last_edited_time="2026-11-05T08:00:00.000Z")
     gateway, client = _update_gateway(monkeypatch, page)
 
     with pytest.raises(notion_gateway.StalePageError):
         gateway.update_categories(
-            "tx-1", outcome=["Poker"], income=None, expected_last_edited_time=EDITED
+            "tx-1",
+            outcome=["Poker"],
+            income=None,
+            expected_last_edited_time=EDITED,
+            expected_outcome=["Wants"],
+            expected_income=[],
         )
 
     assert client.pages.updates == []
@@ -536,12 +572,17 @@ def test_update_categories_refuses_page_edited_since_preview(monkeypatch: Monkey
 
 @pytest.mark.parametrize("flag", ["archived", "in_trash"])
 def test_update_categories_refuses_archived_page(monkeypatch: MonkeyPatch, flag: str) -> None:
-    page = {"id": "tx-1", "last_edited_time": EDITED, flag: True}
+    page = _current_page(**{flag: True})
     gateway, client = _update_gateway(monkeypatch, page)
 
     with pytest.raises(notion_gateway.StalePageError):
         gateway.update_categories(
-            "tx-1", outcome=["Poker"], income=None, expected_last_edited_time=EDITED
+            "tx-1",
+            outcome=["Poker"],
+            income=None,
+            expected_last_edited_time=EDITED,
+            expected_outcome=["Wants"],
+            expected_income=[],
         )
 
     assert client.pages.updates == []
@@ -554,7 +595,86 @@ def test_update_categories_unknown_category_fails_before_writing(
 
     with pytest.raises(ValueError, match="Missing related pages"):
         gateway.update_categories(
-            "tx-1", outcome=["Inesistente"], income=None, expected_last_edited_time=EDITED
+            "tx-1",
+            outcome=["Inesistente"],
+            income=None,
+            expected_last_edited_time=EDITED,
+            expected_outcome=["Wants"],
+            expected_income=[],
+        )
+
+    assert client.pages.updates == []
+
+
+def test_update_categories_refuses_page_whose_categories_changed_in_the_same_minute(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # Notion arrotonda last_edited_time al minuto: il timestamp coincide, le categorie no.
+    page = _current_page(outcome=("out-poker",))
+    gateway, client = _update_gateway(monkeypatch, page)
+
+    with pytest.raises(notion_gateway.StalePageError):
+        gateway.update_categories(
+            "tx-1",
+            outcome=["Poker"],
+            income=None,
+            expected_last_edited_time=EDITED,
+            expected_outcome=["Wants"],
+            expected_income=[],
+        )
+
+    assert client.pages.updates == []
+
+
+def test_update_categories_refuses_unexpected_income_categories(monkeypatch: MonkeyPatch) -> None:
+    page = _current_page(income=("inc-other",))
+    gateway, client = _update_gateway(monkeypatch, page)
+
+    with pytest.raises(notion_gateway.StalePageError):
+        gateway.update_categories(
+            "tx-1",
+            outcome=["Poker"],
+            income=None,
+            expected_last_edited_time=EDITED,
+            expected_outcome=["Wants"],
+            expected_income=[],
+        )
+
+    assert client.pages.updates == []
+
+
+def test_update_categories_refuses_unresolved_current_relations(monkeypatch: MonkeyPatch) -> None:
+    page = _current_page(outcome=("out-wants", "id-sconosciuto"))
+    gateway, client = _update_gateway(monkeypatch, page)
+
+    with pytest.raises(notion_gateway.StalePageError):
+        gateway.update_categories(
+            "tx-1",
+            outcome=["Poker"],
+            income=None,
+            expected_last_edited_time=EDITED,
+            expected_outcome=["Wants"],
+            expected_income=[],
+        )
+
+    assert client.pages.updates == []
+
+
+@pytest.mark.parametrize("edited", ["", "   "])
+def test_update_categories_rejects_empty_expected_timestamp(
+    monkeypatch: MonkeyPatch, edited: str
+) -> None:
+    page = _current_page(last_edited_time=edited)
+    gateway, client = _update_gateway(monkeypatch, page)
+
+    with pytest.raises(ValueError, match="last_edited_time"):
+        gateway.update_categories(
+            "tx-1",
+            outcome=["Poker"],
+            income=None,
+            expected_last_edited_time=edited,
+            expected_outcome=["Wants"],
+            expected_income=[],
         )
 
     assert client.pages.updates == []
