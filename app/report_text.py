@@ -8,7 +8,7 @@ e le date da ``fmt_date``; i conteggi restano interi senza euro.
 """
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 
 from .analysis.report import MonthReport
 from .analysis.rules import RuleResult
@@ -137,8 +137,11 @@ def _ok_lines(report: MonthReport) -> list[str]:
 
 def render_month_report(report: MonthReport) -> str:
     """Testo semplice del report: mese, aggiornamento, conti, regole, categorie e anomalie."""
-    if report.status == "UNKNOWN":
-        lines = _unknown_lines(report)
-    else:
-        lines = _ok_lines(report)
-    return "\n".join(lines) + "\n"
+    # Precisione ampia per formattare anche gli importi al tetto del ledger senza InvalidOperation,
+    # qualunque sia il contesto Decimal impostato da chi chiama.
+    with localcontext(Context(prec=100)):
+        if report.status == "UNKNOWN":
+            lines = _unknown_lines(report)
+        else:
+            lines = _ok_lines(report)
+        return "\n".join(lines) + "\n"

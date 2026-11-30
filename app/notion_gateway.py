@@ -23,6 +23,21 @@ class StalePageError(RuntimeError):
     """La pagina e cambiata, archiviata o nel cestino dopo l'anteprima: nessun aggiornamento."""
 
 
+def _next_cursor(response: dict[str, Any]) -> str | None:
+    """
+    Cursore della pagina successiva, oppure ``None`` se la risposta e completa.
+
+    Una risposta con ``has_more`` vero ma senza ``next_cursor`` e una paginazione incompleta:
+    proseguire restituirebbe risultati parziali, quindi solleva ``RuntimeError``.
+    """
+    if not response.get("has_more"):
+        return None
+    cursor = response.get("next_cursor")
+    if not cursor:
+        raise RuntimeError("paginazione Notion incompleta: has_more vero senza next_cursor")
+    return cast(str, cursor)
+
+
 class NotionGateway:
     def __init__(self) -> None:
         self.client = Client(auth=settings.notion_token.get_secret_value())
@@ -103,10 +118,9 @@ class NotionGateway:
                     titles.append(name)
                     title_ids.setdefault(name, cast(str, page["id"]))
                     id_titles[self._norm_id(cast(str, page["id"]))] = name
-            if q.get("has_more") and q.get("next_cursor"):
-                cursor = cast(str, q["next_cursor"])
-                continue
-            break
+            cursor = _next_cursor(q)
+            if cursor is None:
+                break
         # dedup preservando ordine
         seen: set[str] = set()
         out: list[str] = []
@@ -167,10 +181,9 @@ class NotionGateway:
                         f"{budgets[name]} e {budget}"
                     )
                 budgets[name] = budget
-            if q.get("has_more") and q.get("next_cursor"):
-                cursor = cast(str, q["next_cursor"])
-                continue
-            break
+            cursor = _next_cursor(q)
+            if cursor is None:
+                break
         ambiguous = sorted(without_budget & set(budgets))
         if ambiguous:
             raise ValueError(
@@ -227,15 +240,15 @@ class NotionGateway:
         resolved: dict[str, list[str]] = {}
         unresolved: dict[str, tuple[str, ...]] = {}
         for prop_name in RELATION_PROPS:
-            rel = cast(
-                list[dict[str, Any]],
-                cast(dict[str, Any], props.get(prop_name) or {}).get("relation") or [],
-            )
+            rel_prop = cast(dict[str, Any], props.get(prop_name) or {})
+            rel = cast(list[dict[str, Any]], rel_prop.get("relation") or [])
             ids = [cast(str, r["id"]) for r in rel if r.get("id")]
             titles, missing = self._relation_titles(prop_name, ids)
             resolved[prop_name] = titles
-            if missing:
-                unresolved[prop_name] = tuple(missing)
+            # Una relation troncata non e stata letta per intero: la riga e incompleta.
+            extra = ("<troncata>",) if rel_prop.get("has_more") else ()
+            if missing or extra:
+                unresolved[prop_name] = (*missing, *extra)
 
         url = page.get("url")
         last_edited = page.get("last_edited_time")
@@ -290,10 +303,9 @@ class NotionGateway:
             q = cast(dict[str, Any], self.client.databases.query(**kwargs))
             for page in cast(list[dict[str, Any]], q.get("results", [])):
                 out.append(self._stored_tx_from_page(page))
-            if q.get("has_more") and q.get("next_cursor"):
-                cursor = cast(str, q["next_cursor"])
-                continue
-            break
+            cursor = _next_cursor(q)
+            if cursor is None:
+                break
         return out
 
     # ---------- VERIFY (tipi base) ----------

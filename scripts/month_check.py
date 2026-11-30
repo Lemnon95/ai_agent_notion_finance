@@ -14,15 +14,18 @@ import datetime as dt
 import json
 import sys
 from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from pydantic import ValidationError
 
 from app.analysis.records import StoredTx
 from app.analysis.report import MonthReport, build_month_report
 from app.analysis.rules import Rule, category_budget_rules
-from app.finance_rules import FinanceRules, load_finance_rules
-from app.notion_gateway import NotionGateway
+from app.finance_rules import DEFAULT_RULES_PATH, FinanceRules, load_finance_rules
 from app.report_text import render_month_report
 
 _MONTH_FORMAT = "%Y-%m"
+_ROME = ZoneInfo("Europe/Rome")
 
 
 def _parse_month(value: str) -> tuple[int, int]:
@@ -85,10 +88,18 @@ def _rules_from_budgets(budgets: dict[str, Decimal], cfg: FinanceRules) -> tuple
 def _load_lines(
     start: dt.date, end: dt.date
 ) -> tuple[dict[str, Decimal], list[StoredTx], list[StoredTx], int]:
-    """Legge da Notion le righe del mese, quelle da inizio anno e il conteggio senza data."""
+    """
+    Legge da Notion le righe del mese, quelle da inizio anno e il conteggio senza data.
+
+    Le righe del mese vengono lette con un giorno di margine ai bordi, cosi un trasferimento a
+    cavallo del mese trova la sua contropartita; il report conta solo le righe del mese. L'import
+    del gateway (che carica ``.env``) sta qui dentro, nel ``try`` del chiamante.
+    """
+    from app.notion_gateway import NotionGateway
+
     gateway = NotionGateway()
     budgets = gateway.read_category_budgets()
-    rows = gateway.query_transactions(start, end)
+    rows = gateway.query_transactions(start - dt.timedelta(days=1), end + dt.timedelta(days=1))
     ytd_rows = gateway.query_transactions(dt.date(start.year, 1, 1), end)
     undated_rows = gateway.query_transactions(
         dt.date(1900, 1, 1), dt.date(1900, 1, 1), include_undated=True
@@ -128,7 +139,7 @@ def _build(
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    today: dt.date = args.today or dt.date.today()
+    today: dt.date = args.today or dt.datetime.now(_ROME).date()
     if args.month is None:
         year, month = today.year, today.month
     else:
@@ -138,16 +149,27 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_finance_rules()
     except (FileNotFoundError, ValueError) as exc:
-        print(f"Configurazione delle regole non valida: {exc}", file=sys.stderr)
+        # Mai il percorso assoluto ne i valori respinti: solo il messaggio, con il nome del file.
+        message = str(exc).replace(str(DEFAULT_RULES_PATH), DEFAULT_RULES_PATH.name)
+        print(f"Configurazione delle regole non valida: {message}", file=sys.stderr)
         return 1
 
-    rows = None
-    ytd_rows = None
-    undated_count = None
+    rows: list[StoredTx] | None = None
+    ytd_rows: list[StoredTx] | None = None
+    undated_count: int | None = None
     rules: tuple[Rule, ...] = cfg.rules
     try:
         budgets, rows, ytd_rows, undated_count = _load_lines(start, end)
         rules = _rules_from_budgets(budgets, cfg) + cfg.rules
+    except ValidationError as exc:
+        # Solo i nomi dei campi: il messaggio Pydantic potrebbe contenere valori di .env.
+        print("Configurazione .env non valida:", file=sys.stderr)
+        for error in exc.errors():
+            print(" - " + ".".join(str(part) for part in error["loc"]), file=sys.stderr)
+        rows = None
+        ytd_rows = None
+        undated_count = None
+        rules = cfg.rules
     except Exception as exc:  # noqa: BLE001 - il messaggio potrebbe contenere dati: solo il tipo
         print(f"Notion non raggiungibile: {type(exc).__name__}", file=sys.stderr)
         rows = None

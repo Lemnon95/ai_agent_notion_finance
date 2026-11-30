@@ -154,7 +154,7 @@ def _expense_by_category(
                 tx.outcome_categories[0],
             )
             sums[category] = sums.get(category, ZERO) + cents(amount)
-    return tuple(sorted(sums.items(), key=lambda item: (-item[1], item[0])))
+    return tuple(sorted(sums.items(), key=lambda item: (item[1].copy_negate(), item[0])))
 
 
 def _likely_poker(tx: StoredTx, poker_hints: Sequence[str], review_exclude: Sequence[str]) -> bool:
@@ -164,6 +164,52 @@ def _likely_poker(tx: StoredTx, poker_hints: Sequence[str], review_exclude: Sequ
     if "poker" in tx.name.casefold():
         return True
     return any(contains_word(tx.name, hint) for hint in poker_hints)
+
+
+def _unknown_report(
+    *,
+    month_text: str,
+    start: dt.date,
+    end: dt.date,
+    today: dt.date,
+    rules: Sequence[Rule],
+    tags: Mapping[str, Sequence[str]],
+    exclusions: Sequence[BudgetExclusion],
+    sinking_quotas: Decimal,
+    undated_count: int | None,
+) -> MonthReport:
+    """Report ``UNKNOWN`` quando i dati necessari non sono disponibili."""
+    unknown_rules = tuple(
+        evaluate(
+            rule,
+            None,
+            period_end=end,
+            today=today,
+            tags=tags,
+            exclusions=exclusions,
+            sinking_quotas=sinking_quotas,
+        )
+        for rule in rules
+    )
+    return MonthReport(
+        month=month_text,
+        start=start,
+        end=end,
+        today=today,
+        status="UNKNOWN",
+        totals=None,
+        effective_income=None,
+        effective_expense=None,
+        free_savings=None,
+        adjustments_out=None,
+        adjustments_in=None,
+        poker_out=None,
+        poker_in=None,
+        expense_by_category=(),
+        rules=unknown_rules,
+        anomalies=(),
+        undated_count=undated_count,
+    )
 
 
 def build_month_report(
@@ -186,80 +232,96 @@ def build_month_report(
     """
     Costruisce il report del mese richiesto.
 
-    Con ``rows`` a ``None`` o ``undated_count`` a ``None`` (Notion non disponibile) il report e
-    ``UNKNOWN``: nessun valore, nessuna anomalia e ogni regola in stato ``UNKNOWN``. Altrimenti i
-    totali vengono dal ledger del mese, le regole di periodo ``year`` dal ledger da inizio anno e
-    il risparmio libero sottrae anche le quote delle buste. Stesso input in qualunque ordine
-    produce un report uguale.
+    ``rows`` puo contenere anche le righe dei giorni a cavallo del mese: servono solo ad abbinare i
+    trasferimenti (anomalia ``one_leg_transfer``), mentre totali, categorie, regole mensili e
+    anomalie esposte usano solo le righe del mese (piu quelle senza data). Con ``rows`` a ``None``,
+    ``undated_count`` a ``None`` o senza ``ytd_rows`` quando serve una regola annuale attiva il
+    report e ``UNKNOWN``: nessun valore, nessuna anomalia e ogni regola in stato ``UNKNOWN``. Le
+    regole di periodo ``year`` usano il ledger da inizio anno filtrato fino a fine mese e restano
+    ``PENDING`` finche il mese non e dicembre, cosi un mese passato non dichiara definitivo un
+    obiettivo annuale. Stesso input in qualunque ordine produce un report uguale.
     """
     start = dt.date(year, month, 1)
     end = dt.date(year, month, calendar.monthrange(year, month)[1])
+    year_end = dt.date(year, 12, 31)
     month_text = f"{year:04d}-{month:02d}"
 
     # Notion e considerato non disponibile se mancano le righe del mese o il conteggio delle righe
-    # senza data: senza entrambi il report non e completo e non puo dirsi ``OK``.
-    if rows is None or undated_count is None:
-        unknown_rules = tuple(
-            evaluate(
-                rule,
-                None,
-                period_end=end,
-                today=today,
-                tags=tags,
-                exclusions=exclusions,
-                sinking_quotas=sinking_quotas,
-            )
-            for rule in rules
-        )
-        return MonthReport(
-            month=month_text,
+    # senza data, oppure se una regola annuale attiva non ha i dati da inizio anno.
+    needs_year_data = any(rule.period == "year" and rule.enabled for rule in rules)
+    if rows is None or undated_count is None or (needs_year_data and ytd_rows is None):
+        return _unknown_report(
+            month_text=month_text,
             start=start,
             end=end,
             today=today,
-            status="UNKNOWN",
-            totals=None,
-            effective_income=None,
-            effective_expense=None,
-            free_savings=None,
-            adjustments_out=None,
-            adjustments_in=None,
-            poker_out=None,
-            poker_in=None,
-            expense_by_category=(),
-            rules=unknown_rules,
-            anomalies=(),
+            rules=rules,
+            tags=tags,
+            exclusions=exclusions,
+            sinking_quotas=sinking_quotas,
             undated_count=undated_count,
         )
 
-    ledger = build_ledger(rows, ledger_config)
+    # Ledger "del mese": le righe datate nel mese piu quelle senza data (se presenti).
+    month_rows = [tx for tx in rows if tx.date is None or start <= tx.date <= end]
+    # Ledger "esteso": tutte le righe, anche quelle dei giorni a cavallo, solo per abbinare i
+    # trasferimenti; l'anomalia one_leg_transfer esposta viene da qui.
+    extended_ledger = build_ledger(rows, ledger_config)
+    one_leg_ids = {
+        entry.tx.page_id
+        for entry in extended_ledger.entries
+        if "one_leg_transfer" in entry.anomalies
+    }
+    ledger = build_ledger(month_rows, ledger_config)
     totals = ledger.totals()
     effective_income = totals.in_by_type["income"]
     effective_expense = totals.out_by_type["expense"]
     with localcontext(_CONTEXT):
         free_savings = cents(effective_income - effective_expense - sinking_quotas)
 
-    year_ledger: Ledger | None = None if ytd_rows is None else build_ledger(ytd_rows, ledger_config)
-    year_end = dt.date(year, 12, 31)
+    year_start = dt.date(year, 1, 1)
+    if ytd_rows is None:
+        year_ledger: Ledger | None = None
+    else:
+        year_ledger = build_ledger(
+            [tx for tx in ytd_rows if tx.date is None or year_start <= tx.date <= end],
+            ledger_config,
+        )
     results: list[RuleResult] = []
     for rule in rules:
-        rule_ledger = year_ledger if rule.period == "year" else ledger
-        period_end = year_end if rule.period == "year" else end
+        if rule.period == "year":
+            rule_ledger = year_ledger
+            period_end = year_end
+            # Un mese passato non e la fine dell'anno: l'obiettivo annuale resta in attesa.
+            rule_today = today if end == year_end else min(today, end)
+        else:
+            rule_ledger = ledger
+            period_end = end
+            rule_today = today
         results.append(
             evaluate(
                 rule,
                 rule_ledger,
                 period_end=period_end,
-                today=today,
+                today=rule_today,
                 tags=tags,
                 exclusions=exclusions,
                 sinking_quotas=sinking_quotas,
             )
         )
 
+    poker_category = ledger_config.poker_category
     anomalies: list[AnomalyRow] = []
     for entry in ledger.entries:
-        codes = entry.anomalies
-        if entry.type != "poker" and _likely_poker(entry.tx, poker_hints, review_exclude):
+        codes = tuple(code for code in entry.anomalies if code != "one_leg_transfer")
+        if entry.tx.page_id in one_leg_ids:
+            codes = (*codes, "one_leg_transfer")
+        has_poker = poker_category in (entry.tx.outcome_categories + entry.tx.income_categories)
+        if (
+            entry.type != "poker"
+            and not has_poker
+            and _likely_poker(entry.tx, poker_hints, review_exclude)
+        ):
             codes = (*codes, POKER_ANOMALY)
         if codes:
             anomalies.append(
