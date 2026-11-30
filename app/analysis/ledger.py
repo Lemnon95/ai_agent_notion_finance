@@ -10,9 +10,10 @@ lordi. Niente float: solo ``Decimal``.
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from types import MappingProxyType
 from typing import Literal
 
@@ -42,6 +43,19 @@ TX_TYPES: tuple[TxType, ...] = (
 
 Direction = Literal["out", "in"]
 CENT = Decimal("0.01")
+# Contesto locale: i totali non dipendono dalla precisione impostata da chi chiama.
+_CONTEXT = Context(prec=100, rounding=ROUND_HALF_UP)
+
+
+def valid_amount(amount: Decimal | None) -> bool:
+    """Importo utilizzabile: presente, finito e maggiore di zero."""
+    return amount is not None and amount.is_finite() and amount > 0
+
+
+def _cents(amount: Decimal) -> Decimal:
+    """Importo della riga arrotondato al centesimo (ROUND_HALF_UP), con il contesto locale."""
+    with localcontext(_CONTEXT):
+        return amount.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 @dataclass(frozen=True)
@@ -65,8 +79,8 @@ def classify(
     income = tx.income_categories
     categories = outcome + income
 
-    # 1. Dati invalidi: importo mancante o XOR violato.
-    if tx.amount is None or (outcome and income):
+    # 1. Dati invalidi: importo mancante, non positivo o non finito, oppure XOR violato.
+    if not valid_amount(tx.amount) or (outcome and income):
         return "unclassified"
     # 2. Rettifica (anche sopra Poker e legacy).
     if config.adjustment_category in categories:
@@ -121,21 +135,27 @@ class Ledger:
     entries: tuple[LedgerEntry, ...]
 
     def totals(self) -> LedgerTotals:
-        """Somma importi datati e con direzione; ogni somma e arrotondata al centesimo."""
-        out_sums: dict[TxType, Decimal] = {t: Decimal("0") for t in TX_TYPES}
-        in_sums: dict[TxType, Decimal] = {t: Decimal("0") for t in TX_TYPES}
+        """
+        Somma gli importi validi, datati e con direzione.
 
-        for entry in self.entries:
-            tx = entry.tx
-            if tx.amount is None or tx.date is None or entry.direction is None:
-                continue
-            sums = out_sums if entry.direction == "out" else in_sums
-            sums[entry.type] += tx.amount
+        Ogni riga e arrotondata al centesimo prima di sommare: il totale lordo non cambia se una
+        riga cambia tipo, e la somma per tipo ricostruisce sempre il lordo.
+        """
+        zero = Decimal("0.00")
+        out_by_type: dict[TxType, Decimal] = {t: zero for t in TX_TYPES}
+        in_by_type: dict[TxType, Decimal] = {t: zero for t in TX_TYPES}
 
-        out_by_type = {t: out_sums[t].quantize(CENT, rounding=ROUND_HALF_UP) for t in TX_TYPES}
-        in_by_type = {t: in_sums[t].quantize(CENT, rounding=ROUND_HALF_UP) for t in TX_TYPES}
-        gross_out = sum(out_by_type.values(), Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
-        gross_in = sum(in_by_type.values(), Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        with localcontext(_CONTEXT):
+            for entry in self.entries:
+                tx = entry.tx
+                if tx.amount is None or not valid_amount(tx.amount):
+                    continue
+                if tx.date is None or entry.direction is None:
+                    continue
+                sums = out_by_type if entry.direction == "out" else in_by_type
+                sums[entry.type] += _cents(tx.amount)
+            gross_out = sum(out_by_type.values(), zero)
+            gross_in = sum(in_by_type.values(), zero)
 
         return LedgerTotals(
             gross_out=gross_out,
@@ -161,6 +181,8 @@ def _base_anomalies(tx: StoredTx, tx_type: TxType) -> tuple[str, ...]:
     found: list[str] = []
     if tx.amount is None:
         found.append("missing_amount")
+    elif not valid_amount(tx.amount):
+        found.append("invalid_amount")
     if tx.outcome_categories and tx.income_categories:
         found.append("xor_violation")
     if not tx.outcome_categories and not tx.income_categories:
@@ -225,7 +247,17 @@ def build_ledger(
     config: LedgerConfig,
     is_sinking: Callable[[StoredTx], bool] | None = None,
 ) -> Ledger:
-    """Costruisce il registro: stesso input in qualunque ordine da un ``Ledger`` uguale."""
+    """
+    Costruisce il registro: stesso input in qualunque ordine da un ``Ledger`` uguale.
+
+    Un ``page_id`` ripetuto e un errore dell'input (``ValueError``): conterebbe due volte la riga.
+    """
+    rows = list(rows)
+    counts = Counter(tx.page_id for tx in rows)
+    duplicates = sorted(page_id for page_id, n in counts.items() if n > 1)
+    if duplicates:
+        raise ValueError(f"page_id duplicati nel registro: {', '.join(duplicates)}")
+
     entries: list[LedgerEntry] = []
     for tx in rows:
         tx_type = classify(tx, config, is_sinking)
