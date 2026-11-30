@@ -5,12 +5,12 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passo 5 pronto sul branch `feat/step5-rules`)
+**Ultimo aggiornamento:** 2026-11-30 (passi 1–6 in `main`; passi 7–9 affidati a sotto-orchestratori)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. Phase 1: passi 1–4 fatti; prossimo il passo 5.
+esistente. Phase 1: passi 1–6 fatti; 7–9 in corso.
 
 Fatto il 2026-11-30:
 
@@ -94,7 +94,7 @@ categorie precedenti in `.tmp/setaside-applied-2026-11-30.json`. Restano spese l
 assicurazione da 74 € di marzo–giugno 2026 (unico segno del premio di luglio 2026). Prova del
 ledger su novembre 2026 (sola lettura): trasferimenti in pari, nessuna anomalia.
 
-**Passo 5 – Regole**: fatto sul branch `feat/step5-rules`, in attesa dell'ok al merge.
+**Passo 5 – Regole**: fatto, in `main`.
 `app/analysis/rules.py` (tag, `category_budget_rules`, `evaluate`, stati), `app/finance_rules.py`
 (`load_finance_rules` con validazione), `config/finance_rules.example.toml` (valori inventati),
 `NotionGateway.read_category_budgets`. Due run DeepSeek; review Codex (4 P1, 5 P2) e ricontrollo
@@ -103,8 +103,16 @@ lettura su novembre 2026: tutte le regole valutate, stati coerenti.
 Categoria Notion `AI` creata (crediti DeepSeek → `Wants, AI`, prompt aggiornato); le 5 righe
 DeepSeek di novembre corrette. **Riavviare il bot** per caricare `AI`.
 
-**Passi 6–9**: `scripts/month_check.py`, `/budget` e `/report`, riga di stato dopo
-ogni salvataggio, buste virtuali.
+**Passo 6 – Report mensile**: fatto, in `main`. `app/analysis/report.py` (`MonthReport`
+strutturato, `to_dict`), `app/report_text.py` (testo italiano), `scripts/month_check.py` e
+`make month-check MONTH=YYYY-MM` (sola lettura, `--json`, uscita 2 se `UNKNOWN`). Report di novembre
+2026 confermato dall'utente. Review Codex (4 P1, 3 P2, 1 P3) corretta dal worker, ricontrollo: due
+P1 chiusi dall'orchestratore (relation troncata → errore; una sola lettura per mese e anno).
+Punti aperti minori: abbinamento dei trasferimenti tra mesi adiacenti con piu coppie uguali ai
+bordi; un errore di validazione del TOML puo ripetere il valore respinto su stderr.
+
+**Passi 7–9**: `/budget` e `/report`, riga di stato dopo ogni salvataggio, buste virtuali. Affidati
+in sequenza a sotto-orchestratori (regole comuni in `.tmp/suborchestrator-common.md`, locale).
 
 ## File Locale Privato
 
