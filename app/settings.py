@@ -1,7 +1,7 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -13,6 +13,11 @@ class Settings(BaseSettings):
 
     # --- Telegram
     telegram_bot_token: SecretStr = Field(..., alias="TELEGRAM_BOT_TOKEN")
+    # Id utente Telegram (numerici, separati da virgola) che possono usare /budget e /report.
+    # Vuoto: i due comandi restano disattivati e rispondono con l'id di chi li chiede.
+    telegram_allowed_user_ids: Annotated[frozenset[int], NoDecode] = Field(
+        frozenset(), alias="TELEGRAM_ALLOWED_USER_IDS"
+    )
 
     # --- Notion
     notion_token: SecretStr = Field(..., alias="NOTION_TOKEN")
@@ -34,6 +39,16 @@ class Settings(BaseSettings):
     # letti da Notion (verificato in FinanceService.bootstrap()). Se assente, il bot chiede
     # di specificare l'account.
     default_account: str | None = Field(None, alias="DEFAULT_ACCOUNT")
+
+    @field_validator("telegram_allowed_user_ids", mode="before")
+    @classmethod
+    def _parse_user_ids(cls, v: object) -> object:
+        if isinstance(v, str):
+            items = [item.strip() for item in v.split(",") if item.strip()]
+            if not all(item.isascii() and item.isdigit() for item in items):
+                raise ValueError("TELEGRAM_ALLOWED_USER_IDS: id numerici separati da virgola")
+            return frozenset(int(item) for item in items)
+        return v
 
     @field_validator("timezone")
     @classmethod

@@ -1,9 +1,8 @@
 # main.py
-import logging
-
+from app.observability import configure_logging
 from app.telegram_bot import build_application
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+configure_logging()
 
 
 def main() -> None:

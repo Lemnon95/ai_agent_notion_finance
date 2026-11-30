@@ -15,11 +15,17 @@ import app.telegram_bot as bot
 from app.analysis.ledger import LedgerConfig
 from app.analysis.records import StoredTx
 from app.analysis.rules import Rule, RuleFilter
-from app.budget_text import REPORT_USAGE_TEXT, TELEGRAM_MAX_CHARS, telegram_length
+from app.budget_text import (
+    REPORT_USAGE_TEXT,
+    TELEGRAM_MAX_CHARS,
+    split_message,
+    telegram_length,
+)
 from app.finance_rules import FinanceRules
 from app.month_report_service import load_month_report
 from app.notion_gateway import NotionGateway
 from app.report_text import render_month_report
+from app.settings import settings
 
 CFG = FinanceRules(
     ledger=LedgerConfig(
@@ -322,7 +328,7 @@ def test_build_application_registers_commands_without_reading_rules(
         raise AssertionError("le regole si leggono solo quando servono ai comandi")
 
     monkeypatch.setattr(bot, "load_finance_rules", must_not_be_called)
-    monkeypatch.setattr(bot.settings, "telegram_allowed_user_ids", frozenset({OWNER_ID}))
+    monkeypatch.setattr(settings, "telegram_allowed_user_ids", frozenset({OWNER_ID}))
     service = SimpleNamespace(
         bootstrap=lambda: None, check_model_shutdown=lambda: None, model_warning=None
     )
@@ -432,7 +438,7 @@ def test_rendering_and_splitting_run_in_the_worker_thread(
     handler: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     threads: list[int] = []
-    real_split = bot.split_message
+    real_split = split_message
 
     def recording_split(text: str, *args: Any, **kwargs: Any) -> list[str]:
         threads.append(threading.get_ident())

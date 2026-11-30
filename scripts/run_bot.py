@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import logging
-
+from app.observability import configure_logging
 from app.telegram_bot import build_application  # aggiorna path se diverso
 
-logging.basicConfig(level=logging.INFO)
+configure_logging()
 
 
 def main() -> None:

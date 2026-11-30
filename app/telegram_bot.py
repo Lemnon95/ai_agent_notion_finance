@@ -4,10 +4,11 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+from collections.abc import Callable
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from telegram import BotCommand, Update
+from telegram import BotCommand, Message, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
@@ -27,6 +28,7 @@ from .budget_text import (
 from .finance_rules import load_finance_rules
 from .finance_service import FinanceService, ProcessResult, SavedTransaction
 from .month_report_service import ReportGateway, load_month_report
+from .notion_gateway import NotionGateway
 from .report_text import render_month_report
 from .settings import settings
 from .taxonomy import taxonomy
@@ -61,6 +63,13 @@ RULES_INVALID_TEXT = (
 )
 
 REPORT_ERROR_TEXT = "❔ Non sono riuscito a calcolare lo stato del mese: riprova più tardi."
+
+UNAUTHORIZED_TEXT = "🔒 Questo comando è riservato al proprietario del bot, in chat privata."
+
+COMMANDS_DISABLED_TEXT = (
+    "🔒 /budget e /report sono disattivati: aggiungi il tuo id Telegram ({user_id}) a "
+    "TELEGRAM_ALLOWED_USER_IDS nel file .env e riavvia il bot."
+)
 
 
 # --- HANDLERS ---
@@ -98,14 +107,15 @@ def _today_rome() -> dt.date:
 
 
 def _month_report_or_message(
-    gateway: ReportGateway, year: int, month: int, today: dt.date
+    open_gateway: Callable[[], ReportGateway], year: int, month: int, today: dt.date
 ) -> MonthReport | str:
     """
     Prepara il report del mese oppure il messaggio d'errore da mandare all'utente.
 
     La configurazione delle regole si legge qui, solo quando il comando la richiede; se manca o e
-    invalida si restituisce un messaggio chiaro senza toccare Notion. Le letture usano il gateway
-    passato e registrano solo il nome del tipo in caso di errore.
+    invalida si restituisce un messaggio chiaro senza toccare Notion. Il gateway si apre a ogni
+    report (le categorie create dopo l'avvio del bot vengono risolte) e in caso di errore si
+    registra solo il nome del tipo.
     """
     try:
         cfg = load_finance_rules()
@@ -118,49 +128,88 @@ def _month_report_or_message(
         log.warning("Lettura del report mensile fallita: %s", type(exc).__name__)
 
     return load_month_report(
-        lambda: gateway, cfg, year=year, month=month, today=today, on_error=on_error
+        open_gateway, cfg, year=year, month=month, today=today, on_error=on_error
     )
 
 
-async def cmd_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+def _command_parts(
+    open_gateway: Callable[[], ReportGateway],
+    year: int,
+    month: int,
+    today: dt.date,
+    render: Callable[[MonthReport], str],
+) -> list[str]:
+    """Lavoro sincrono di /budget e /report (da eseguire fuori dal loop): parti da inviare."""
+    result = _month_report_or_message(open_gateway, year, month, today)
+    text = result if isinstance(result, str) else render(result)
+    return split_message(text)
+
+
+def _refusal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str | None:
+    """Messaggio di rifiuto se chi scrive non puo vedere i conti, altrimenti ``None``."""
+    chat = update.effective_chat
+    if chat is None or chat.type != "private":
+        return UNAUTHORIZED_TEXT
+    allowed = cast(
+        frozenset[int], context.application.bot_data.get("allowed_user_ids", frozenset())
+    )
+    user_id = update.effective_user.id if update.effective_user else None
+    if not allowed:
+        return COMMANDS_DISABLED_TEXT.format(user_id="sconosciuto" if user_id is None else user_id)
+    if user_id is None or user_id not in allowed:
+        return UNAUTHORIZED_TEXT
+    return None
+
+
+async def _send(msg: Message, parts: list[str], command: str) -> None:
+    """Invia le parti in ordine; un errore di invio si registra col solo tipo, mai propagato."""
+    try:
+        for part in parts:
+            await msg.reply_text(part)
+    except Exception as e:
+        log.warning("Invio della risposta a /%s fallito: %s", command, type(e).__name__)
+
+
+async def _month_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    command: str,
+    render: Callable[[MonthReport], str],
+) -> None:
+    """Flusso comune di /budget e /report: autorizzazione, mese, lavoro nel thread, invio."""
     msg = update.effective_message
     if not msg:
         return
+    refusal = _refusal(update, context)
+    if refusal is not None:
+        await _send(msg, [refusal], command)
+        return
     today = _today_rome()
-    service = cast(FinanceService, context.application.bot_data["finance_service"])
+    if command == "report":
+        parsed = parse_report_month(context.args or [], today)
+        if parsed is None:
+            await _send(msg, [REPORT_USAGE_TEXT], command)
+            return
+        year, month = parsed
+    else:
+        year, month = today.year, today.month
+    open_gateway = cast(
+        Callable[[], ReportGateway], context.application.bot_data["report_gateway_factory"]
+    )
     try:
-        result = await asyncio.to_thread(
-            _month_report_or_message, service.gateway, today.year, today.month, today
-        )
-        text = result if isinstance(result, str) else render_budget_status(result)
-        for part in split_message(text):
-            await msg.reply_text(part)
+        parts = await asyncio.to_thread(_command_parts, open_gateway, year, month, today, render)
     except Exception as e:
-        log.warning("Errore durante /budget: %s", type(e).__name__)
-        await msg.reply_text(REPORT_ERROR_TEXT)
+        log.warning("Errore durante /%s: %s", command, type(e).__name__)
+        parts = [REPORT_ERROR_TEXT]
+    await _send(msg, parts, command)
+
+
+async def cmd_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _month_command(update, context, "budget", render_budget_status)
 
 
 async def cmd_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    msg = update.effective_message
-    if not msg:
-        return
-    today = _today_rome()
-    parsed = parse_report_month(context.args or [], today)
-    if parsed is None:
-        await msg.reply_text(REPORT_USAGE_TEXT)
-        return
-    year, month = parsed
-    service = cast(FinanceService, context.application.bot_data["finance_service"])
-    try:
-        result = await asyncio.to_thread(
-            _month_report_or_message, service.gateway, year, month, today
-        )
-        text = result if isinstance(result, str) else render_month_report(result)
-        for part in split_message(text):
-            await msg.reply_text(part)
-    except Exception as e:
-        log.warning("Errore durante /report: %s", type(e).__name__)
-        await msg.reply_text(REPORT_ERROR_TEXT)
+    await _month_command(update, context, "report", render_month_report)
 
 
 def _user_error_message(e: Exception) -> str:
@@ -305,6 +354,9 @@ def build_application(
         .build()
     )
     app.bot_data["finance_service"] = finance_service
+    # /budget e /report aprono un gateway nuovo a ogni report e rispondono solo a questi utenti.
+    app.bot_data["report_gateway_factory"] = NotionGateway
+    app.bot_data["allowed_user_ids"] = settings.telegram_allowed_user_ids
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("annulla", cmd_annulla))
     app.add_handler(CommandHandler("budget", cmd_budget))

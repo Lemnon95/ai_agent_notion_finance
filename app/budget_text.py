@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from collections.abc import Sequence
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 
 from .analysis.report import MonthReport
 from .analysis.rules import RuleResult
@@ -79,8 +79,18 @@ def split_message(text: str, limit: int = TELEGRAM_MAX_CHARS, max_parts: int = 5
 
     Le righe intere vengono impacchettate in ordine; una riga piu lunga del limite viene tagliata in
     pezzi consecutivi, ognuno una parte. Se servirebbero piu di ``max_parts`` parti, restituisce
-    esattamente ``max_parts`` parti e l'ultima termina con ``TRUNCATION_NOTE``.
+    esattamente ``max_parts`` parti e l'ultima termina con ``TRUNCATION_NOTE``. Le parti fatte solo
+    di righe vuote vengono scartate: Telegram rifiuta i messaggi vuoti.
     """
+    # Spazio minimo: la nota di troncamento piu almeno un carattere largo (coppia surrogata).
+    if max_parts < 1 or limit < telegram_length(TRUNCATION_NOTE) + 3:
+        raise ValueError("split_message: limit o max_parts troppo piccoli")
+    parts = [part for part in _split_parts(text, limit, max_parts) if part.strip()]
+    return parts
+
+
+def _split_parts(text: str, limit: int, max_parts: int) -> list[str]:
+    """Divisione vera e propria di ``split_message``; puo contenere parti di sole righe vuote."""
     stripped = text.rstrip("\n")
     if not stripped:
         return []
@@ -180,6 +190,13 @@ def _rule_line(result: RuleResult) -> str:
 
 def render_budget_status(report: MonthReport) -> str:
     """Stato compatto del mese: una riga per regola e il risparmio libero, senza newline finale."""
+    # Precisione ampia come in render_month_report: gli importi al tetto del ledger restano
+    # formattabili qualunque sia il contesto Decimal di chi chiama.
+    with localcontext(Context(prec=100)):
+        return _budget_lines(report)
+
+
+def _budget_lines(report: MonthReport) -> str:
     month_name = MONTHS_IT[report.start.month - 1]
     header = f"{month_name} {report.start.year}"
     if report.start <= report.today <= report.end:

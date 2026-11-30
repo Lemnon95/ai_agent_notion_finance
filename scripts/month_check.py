@@ -30,6 +30,9 @@ def _parse_month(value: str) -> tuple[int, int]:
         parsed = dt.datetime.strptime(value, _MONTH_FORMAT)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"mese non valido: {value!r} (atteso YYYY-MM)") from exc
+    # Stesso intervallo di /report: evita date non rappresentabili ai margini della lettura.
+    if not 2000 <= parsed.year <= 2100:
+        raise argparse.ArgumentTypeError(f"anno fuori intervallo 2000-2100: {value!r}")
     return parsed.year, parsed.month
 
 

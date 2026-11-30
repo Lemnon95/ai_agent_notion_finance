@@ -24,13 +24,13 @@ def test_allowed_user_ids_from_env(
 ) -> None:
     monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", raw)
 
-    assert Settings(_env_file=None).telegram_allowed_user_ids == expected  # type: ignore[call-arg]
+    assert Settings(_env_file=None).telegram_allowed_user_ids == expected
 
 
 def test_allowed_user_ids_default_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TELEGRAM_ALLOWED_USER_IDS", raising=False)
 
-    assert Settings(_env_file=None).telegram_allowed_user_ids == frozenset()  # type: ignore[call-arg]
+    assert Settings(_env_file=None).telegram_allowed_user_ids == frozenset()
 
 
 @pytest.mark.parametrize("raw", ["abc", "12;34", "1.5"])
@@ -38,7 +38,7 @@ def test_invalid_allowed_user_ids_are_rejected(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", raw)
 
     with pytest.raises(ValidationError):
-        Settings(_env_file=None)  # type: ignore[call-arg]
+        Settings(_env_file=None)
 
 
 def test_configure_logging_silences_http_request_urls() -> None:

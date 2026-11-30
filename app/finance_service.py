@@ -88,7 +88,13 @@ class FinanceService:
         self.gateway.verify_schema()
         set_taxonomy(self.gateway.read_taxonomy())
         if self._poker_hints_pending:
-            self.poker_hints = load_poker_hints()
+            try:
+                self.poker_hints = load_poker_hints()
+            except (OSError, ValueError) as exc:
+                # Configurazione opzionale: un file illeggibile non deve fermare la registrazione
+                # delle spese. Solo il tipo nel log: il messaggio puo contenere valori del file.
+                log.warning("Regole non leggibili, hint di poker vuoti: %s", type(exc).__name__)
+                self.poker_hints = ()
             self._poker_hints_pending = False
         default_account = settings.default_account
         if default_account and default_account not in taxonomy.accounts:
