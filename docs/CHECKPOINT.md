@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passo 3 completo e applicato; prossimo il passo 4)
+**Ultimo aggiornamento:** 2026-11-30 (passo 4 pronto sul branch `feat/step4-ledger`)
 
 ## Dove Siamo
 
@@ -81,12 +81,18 @@ Numerazione del "Piano Incrementale" nel design.
   Copia del CSV applicato, con le categorie precedenti, in
   `.tmp/label-review-applied-2026-11-30.csv` (locale).
 
-**Da decidere al passo 4**: le righe storiche di accantonamento mensile registrate come spese
-(`Casa`/`Car`, vedi file locale) gonfiano i report dei mesi passati: lasciarle o rietichettarle
-con lo stesso script di revisione.
+**Passo 4 – `app/analysis/`**: fatto sul branch `feat/step4-ledger`, in attesa dell'ok al merge.
+`records.py` (`StoredTx`, re-export in `app/models.py`), `ledger.py` (`classify`, `build_ledger`,
+`Ledger.totals`, anomalie, abbinamento dei trasferimenti). Worker DeepSeek; review Codex (2 P1 e
+3 P2) corretta dall'orchestratore, ricontrollo con ultimi casi limite chiusi (tetto 1E+30 agli
+importi, trap Decimal espliciti). Limite noto nel design: abbinamento greedy con piu categorie di
+trasferimento sulla stessa riga. `make check` verde (264 test).
 
-**Passo 4 – `app/analysis/`**: `records.py` (`StoredTx` spostato), `ledger.py` con la tabella di
-precedenza, anomalie, test di partizione con fixture sintetica (invarianti nel design).
+**Rietichettatura accantonamenti** (prima del passo 6): 94 righe mensili registrate come spese →
+`Outcome = Risparmio` (legacy). Proposte in `.tmp/accantonamenti-proposte.md`, candidate in
+`.tmp/setaside-candidates.json`, script temporaneo nello scratchpad (non nel repo) che usa
+`update_categories`. In attesa dell'ok dell'utente; le 4 righe assicurazione da 74 € di
+marzo–giugno 2026 restano spese (unico segno del premio di luglio 2026).
 
 **Passi 5–9**: regole e TOML, `scripts/month_check.py`, `/budget` e `/report`, riga di stato dopo
 ogni salvataggio, buste virtuali.
