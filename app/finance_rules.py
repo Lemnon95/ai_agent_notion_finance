@@ -51,6 +51,11 @@ def _string_list(path: Path, value: object, label: str) -> tuple[str, ...]:
     return tuple(cast(list[str], value))
 
 
+_RULE_KEYS = frozenset({"id", "name", "type", "limit", "filter", "enabled"})
+_FILTER_KEYS = frozenset({"categories_any", "tags_any"})
+_RESERVED_PREFIXES = ("savings:", "budget:")
+
+
 def _section(data: Mapping[str, object], name: str, path: Path) -> Mapping[str, object]:
     """Legge una tabella TOML; una sezione mancante vale come tabella vuota."""
     value = data.get(name, {})
@@ -106,6 +111,11 @@ def _rule_filter(path: Path, value: object, rule_id: str, tags: frozenset[str]) 
     if not isinstance(value, dict):
         raise ValueError(f"{path}: il filtro della regola '{rule_id}' deve essere una tabella")
     raw = cast(Mapping[str, object], value)
+    unknown = sorted(set(raw) - _FILTER_KEYS)
+    if unknown:
+        raise ValueError(
+            f"{path}: il filtro della regola '{rule_id}' ha campi sconosciuti: {', '.join(unknown)}"
+        )
     categories_any = frozenset(
         _string_list(
             path,
@@ -131,9 +141,15 @@ def _load_rules(path: Path, data: Mapping[str, object], tags: frozenset[str]) ->
         rule_id = raw_rule.get("id")
         if not isinstance(rule_id, str) or not rule_id.strip():
             raise ValueError(f"{path}: ogni [[rules]] deve avere un 'id' non vuoto")
-        if rule_id.startswith("savings:"):
+        if rule_id.startswith(_RESERVED_PREFIXES):
             raise ValueError(
-                f"{path}: id '{rule_id}' riservato: il prefisso 'savings:' e usato da [savings]"
+                f"{path}: id '{rule_id}' riservato: i prefissi 'savings:' e 'budget:' sono usati "
+                "da [savings] e dai Budget di Notion"
+            )
+        unknown_keys = sorted(set(raw_rule) - _RULE_KEYS)
+        if unknown_keys:
+            raise ValueError(
+                f"{path}: la regola '{rule_id}' ha campi sconosciuti: {', '.join(unknown_keys)}"
             )
         if rule_id in seen_ids:
             raise ValueError(f"{path}: id regola duplicato: '{rule_id}'")
@@ -149,6 +165,23 @@ def _load_rules(path: Path, data: Mapping[str, object], tags: frozenset[str]) ->
         rule_type = cast(RuleType, raw_type)
 
         limit = _positive_amount(raw_rule.get("limit"), f"limit (regola '{rule_id}')")
+        if rule_type == "count_limit" and limit != limit.to_integral_value():
+            raise ValueError(
+                f"{path}: limit (regola '{rule_id}') di un conteggio deve essere intero: {limit}"
+            )
+        rule_filter = _rule_filter(path, raw_rule.get("filter"), rule_id, tags)
+        if rule_type != "minimum_savings" and not (
+            rule_filter.categories_any or rule_filter.tags_any
+        ):
+            raise ValueError(
+                f"{path}: la regola '{rule_id}' deve avere un filter con categorie o tag "
+                "(un filtro vuoto conterebbe tutte le spese)"
+            )
+        if rule_type == "spending_limit" and not rule_filter.tags_any:
+            raise ValueError(
+                f"{path}: la regola '{rule_id}' deve filtrare almeno un tag (tags_any): i limiti "
+                "di categoria si impostano solo con la property Budget in Notion"
+            )
 
         enabled = raw_rule.get("enabled", True)
         if not isinstance(enabled, bool):
@@ -160,7 +193,7 @@ def _load_rules(path: Path, data: Mapping[str, object], tags: frozenset[str]) ->
                 name=name,
                 type=rule_type,
                 limit=limit,
-                filter=_rule_filter(path, raw_rule.get("filter"), rule_id, tags),
+                filter=rule_filter,
                 enabled=enabled,
                 source="toml",
             )
@@ -244,6 +277,11 @@ def load_finance_rules(path: Path = DEFAULT_RULES_PATH) -> FinanceRules:
             )
         ),
     )
+    if not ledger.transfer_categories:
+        raise ValueError(
+            f"{path}: [classification] transfer_categories e obbligatorio: senza, i trasferimenti "
+            "tra conti verrebbero contati come spese ed entrate"
+        )
     ignore_budget_categories = frozenset(
         _string_list(
             path,

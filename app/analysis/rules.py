@@ -122,18 +122,22 @@ def category_budget_rules(
     Esclude le categorie in ``ignore`` (es. macro-categorie) e in ``legacy`` (vecchio sistema);
     l'id e ``budget:<categoria>`` e le regole sono ordinate per id.
     """
-    rules = [
-        Rule(
-            id=f"budget:{category}",
-            name=category,
-            type="spending_limit",
-            limit=budget,
-            filter=RuleFilter(categories_any=frozenset({category})),
-            source="notion",
+    rules: list[Rule] = []
+    for category, budget in budgets.items():
+        if category in ignore or category in legacy:
+            continue
+        if not budget.is_finite() or budget < 0:
+            raise ValueError(f"Budget non valido per la categoria '{category}': {budget}")
+        rules.append(
+            Rule(
+                id=f"budget:{category}",
+                name=category,
+                type="spending_limit",
+                limit=budget,
+                filter=RuleFilter(categories_any=frozenset({category})),
+                source="notion",
+            )
         )
-        for category, budget in budgets.items()
-        if budget > 0 and category not in ignore and category not in legacy
-    ]
     return tuple(sorted(rules, key=lambda rule: rule.id))
 
 
@@ -143,7 +147,9 @@ def _state_for(value: Decimal, limit: Decimal, warning_ratio: Decimal) -> RuleSt
         return "VIOLATED"
     if value == limit:
         return "LIMIT_REACHED"
-    if value >= warning_ratio * limit:
+    with localcontext(_CONTEXT):
+        threshold = warning_ratio * limit
+    if value >= threshold:
         return "WARNING"
     return "OK"
 
@@ -163,14 +169,23 @@ def _matches_filter(
 
 def _excluded(
     tx: StoredTx,
-    rule_filter: RuleFilter,
+    rule: Rule,
     tags: Mapping[str, Sequence[str]],
     exclusions: Sequence[BudgetExclusion],
 ) -> bool:
-    """Vero se un'esclusione applicabile alla regola toglie la riga dal budget."""
+    """
+    Vero se un'esclusione toglie la riga dal budget di una categoria.
+
+    Le esclusioni valgono solo per i budget di categoria letti da Notion, e solo per le righe che
+    hanno davvero la categoria esclusa (non per altre categorie della stessa regola).
+    """
+    if rule.source != "notion":
+        return False
     tx_tags = tags_for(tx, tags)
     return any(
-        exclusion.category in rule_filter.categories_any and bool(tx_tags & exclusion.tags_any)
+        exclusion.category in rule.filter.categories_any
+        and exclusion.category in tx.outcome_categories
+        and bool(tx_tags & exclusion.tags_any)
         for exclusion in exclusions
     )
 
@@ -189,7 +204,7 @@ def _sum_flow(ledger: Ledger) -> Decimal:
                 income += cents(amount)
             elif entry.type == "expense":
                 expense += cents(amount)
-    return income - expense
+        return income - expense
 
 
 def evaluate(
@@ -224,8 +239,8 @@ def evaluate(
 
     page_ids: tuple[str, ...] = ()
     if rule.type == "minimum_savings":
-        flow = _sum_flow(ledger) - sinking_quotas
         with localcontext(_CONTEXT):
+            flow = _sum_flow(ledger) - sinking_quotas
             value = flow.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if today <= period_end:
             state: RuleState = "PENDING"
@@ -243,7 +258,7 @@ def evaluate(
                 continue
             if not _matches_filter(tx, rule.filter, tags):
                 continue
-            if _excluded(tx, rule.filter, tags, exclusions):
+            if _excluded(tx, rule, tags, exclusions):
                 continue
             matched.append(tx)
         page_ids = tuple(tx.page_id for tx in matched)

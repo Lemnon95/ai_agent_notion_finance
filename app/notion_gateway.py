@@ -132,6 +132,8 @@ class NotionGateway:
         Pagina il database relazionato da `Outcome` e usa il titolo `Name` come chiave. Le pagine
         con titolo vuoto (dopo strip) o senza un numero `Budget` (property mancante o valore
         `None`) vengono escluse; i numeri vengono convertiti con `Decimal(str(...))`.
+        Un numero non valido (booleano, NaN, infinito) o una categoria duplicata con budget
+        diversi sollevano `ValueError` con il nome della categoria.
         """
         db_id = self._relation_db_id("Outcome")
         budgets: dict[str, Decimal] = {}
@@ -150,7 +152,19 @@ class NotionGateway:
                 number = budget_prop.get("number")
                 if budget_prop.get("type") != "number" or number is None:
                     continue
-                budgets[name] = Decimal(str(number))
+                budget = (
+                    Decimal(str(number))
+                    if isinstance(number, int | float) and not isinstance(number, bool)
+                    else None
+                )
+                if budget is None or not budget.is_finite():
+                    raise ValueError(f"Budget non valido per la categoria '{name}': {number!r}")
+                if name in budgets and budgets[name] != budget:
+                    raise ValueError(
+                        f"Categoria '{name}' duplicata in Notion con budget diversi: "
+                        f"{budgets[name]} e {budget}"
+                    )
+                budgets[name] = budget
             if q.get("has_more") and q.get("next_cursor"):
                 cursor = cast(str, q["next_cursor"])
                 continue
