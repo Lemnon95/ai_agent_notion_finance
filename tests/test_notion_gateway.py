@@ -711,3 +711,50 @@ def test_read_category_budgets_reads_outcome_budget_as_decimal(monkeypatch: Monk
 
     assert budgets == {"Casa": Decimal("550"), "Eating Out and Takeway": Decimal("150.5")}
     assert all(isinstance(v, Decimal) for v in budgets.values())
+
+
+def _budget_gateway(monkeypatch: MonkeyPatch, pages: list[dict[str, Any]]) -> NotionGateway:
+    gateway, _ = _gateway(
+        monkeypatch,
+        pages={"db-acc": [_page("acc-hype", "Hype")], "db-out": pages, "db-inc": []},
+    )
+    return gateway
+
+
+def test_read_category_budgets_accepts_duplicates_with_the_same_budget(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    gateway = _budget_gateway(
+        monkeypatch,
+        [
+            _budget_page("o1", "Casa", 50),
+            _budget_page("o2", "Fun", 10),
+            _budget_page("o3", "Casa", 50),
+        ],
+    )
+
+    assert gateway.read_category_budgets() == {"Casa": Decimal("50"), "Fun": Decimal("10")}
+
+
+def test_read_category_budgets_rejects_ambiguous_duplicates(monkeypatch: MonkeyPatch) -> None:
+    gateway = _budget_gateway(
+        monkeypatch,
+        [
+            _budget_page("o1", "Casa", 50),
+            _budget_page("o2", "Fun", 10),
+            _budget_page("o3", "Casa", 100),
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Casa"):
+        gateway.read_category_budgets()
+
+
+@pytest.mark.parametrize("value", [True, float("nan"), float("inf")])
+def test_read_category_budgets_rejects_malformed_numbers(
+    monkeypatch: MonkeyPatch, value: Any
+) -> None:
+    gateway = _budget_gateway(monkeypatch, [_budget_page("o1", "Casa", value)])
+
+    with pytest.raises(ValueError, match="Casa"):
+        gateway.read_category_budgets()

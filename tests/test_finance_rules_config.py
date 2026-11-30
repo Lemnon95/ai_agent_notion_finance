@@ -57,6 +57,9 @@ tags_any = ["piano_telefono"]
 """
 
 
+CLASSIFICATION = '[classification]\ntransfer_categories = ["Prelievo"]\n'
+
+
 def _write(tmp_path: Path, text: str) -> Path:
     path = tmp_path / "rules.toml"
     path.write_text(text, encoding="utf-8")
@@ -121,6 +124,37 @@ def test_missing_file_points_to_the_example(tmp_path: Path) -> None:
     ("snippet", "message"),
     [
         ('[[rules]]\nid = "x"\nname = "X"\ntype = "boh"\nlimit = 1\n', "type"),
+        # limiti di categoria solo da Notion: uno spending_limit del TOML richiede un tag
+        (
+            '[[rules]]\nid = "x"\nname = "X"\ntype = "spending_limit"\nlimit = "5"\n'
+            'filter = { categories_any = ["Casa"] }\n',
+            "tag",
+        ),
+        # filtro vuoto: conterebbe tutte le spese
+        ('[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1\n', "filter"),
+        # refusi: campi sconosciuti
+        (
+            '[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1\n'
+            'filter = { category_any = ["Casa"] }\n',
+            "category_any",
+        ),
+        (
+            '[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1\n'
+            'warning_ratio = "0.5"\nfilter = { categories_any = ["Casa"] }\n',
+            "warning_ratio",
+        ),
+        # conteggi interi
+        (
+            '[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = "1.5"\n'
+            'filter = { categories_any = ["Casa"] }\n',
+            "limit",
+        ),
+        # prefisso riservato ai budget Notion
+        (
+            '[[rules]]\nid = "budget:Casa"\nname = "X"\ntype = "count_limit"\nlimit = 1\n'
+            'filter = { categories_any = ["Casa"] }\n',
+            "budget:",
+        ),
         ('[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1.5\n', "limit"),
         ('[[rules]]\nid = "x"\nname = "X"\ntype = "spending_limit"\nlimit = "-3"\n', "limit"),
         ('[[rules]]\nid = "x"\nname = "X"\ntype = "spending_limit"\nlimit = "abc"\n', "limit"),
@@ -131,7 +165,9 @@ def test_missing_file_points_to_the_example(tmp_path: Path) -> None:
         ),
         (
             '[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1\n'
-            '[[rules]]\nid = "x"\nname = "Y"\ntype = "count_limit"\nlimit = 2\n',
+            'filter = { categories_any = ["Casa"] }\n'
+            '[[rules]]\nid = "x"\nname = "Y"\ntype = "count_limit"\nlimit = 2\n'
+            'filter = { categories_any = ["Casa"] }\n',
             "x",
         ),
         (
@@ -146,7 +182,7 @@ def test_invalid_config_is_rejected_with_a_clear_message(
     tmp_path: Path, snippet: str, message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        load_finance_rules(_write(tmp_path, snippet))
+        load_finance_rules(_write(tmp_path, CLASSIFICATION + snippet))
 
 
 def test_committed_example_is_valid_and_uses_invented_values() -> None:
@@ -156,3 +192,8 @@ def test_committed_example_is_valid_and_uses_invented_values() -> None:
     assert {r.type for r in rules.rules} >= {"count_limit", "spending_limit", "minimum_savings"}
     text = EXAMPLE.read_text(encoding="utf-8")
     assert "inventat" in text.casefold()
+
+
+def test_classification_transfer_categories_are_required(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="transfer_categories"):
+        load_finance_rules(_write(tmp_path, '[checks]\npoker_hints = ["x"]\n'))

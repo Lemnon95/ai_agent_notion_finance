@@ -143,7 +143,7 @@ def test_tag_rule_and_category_plus_tag_filters_must_all_match() -> None:
 
 
 def test_budget_exclusions_remove_tagged_rows_from_the_category_budget() -> None:
-    rule = limit_rule("budget:Subscriptions", "70", categories=("Subscriptions",))
+    rule = limit_rule("budget:Subscriptions", "70", categories=("Subscriptions",), source="notion")
     exclusions = (
         BudgetExclusion(category="Subscriptions", tags_any=frozenset({"piano_telefono"})),
     )
@@ -236,7 +236,7 @@ def test_values_are_decimals_rounded_per_row() -> None:
 # ---------- regole dai Budget di Notion ----------
 
 
-def test_category_budget_rules_skip_ignored_legacy_and_empty_budgets() -> None:
+def test_category_budget_rules_skip_ignored_and_legacy_but_keep_zero() -> None:
     budgets = {
         "Eating Out and Takeway": Decimal("150"),
         "Casa": Decimal("550"),
@@ -252,10 +252,64 @@ def test_category_budget_rules_skip_ignored_legacy_and_empty_budgets() -> None:
         legacy=frozenset({"Risparmio"}),
     )
 
-    assert [r.id for r in rules] == ["budget:Casa", "budget:Eating Out and Takeway"]
+    assert [r.id for r in rules] == ["budget:Casa", "budget:Eating Out and Takeway", "budget:Fun"]
     casa = rules[0]
     assert casa.type == "spending_limit"
     assert casa.limit == Decimal("550")
     assert casa.filter.categories_any == frozenset({"Casa"})
     assert casa.source == "notion"
     assert casa.enabled
+    assert rules[2].limit == Decimal("0")
+
+
+def test_negative_notion_budget_is_an_error() -> None:
+    with pytest.raises(ValueError, match="Casa"):
+        category_budget_rules({"Casa": Decimal("-1")}, ignore=frozenset(), legacy=frozenset())
+
+
+def test_zero_budget_means_do_not_spend() -> None:
+    rule = limit_rule("budget:Fun", "0", categories=("Fun",))
+
+    assert run(rule, [tx("5", outcome=("Wants", "Needs"))]).state == "LIMIT_REACHED"
+    assert run(rule, [tx("5", outcome=("Wants", "Fun"))]).state == "VIOLATED"
+
+
+def test_exclusions_apply_only_to_notion_budgets_and_rows_of_that_category() -> None:
+    exclusions = (
+        BudgetExclusion(category="Subscriptions", tags_any=frozenset({"piano_telefono"})),
+    )
+    phone_in_casa = tx("10", name="operatore telefonico casa", outcome=("Needs", "Casa"))
+    phone_in_subs = tx("10", name="operatore telefonico", outcome=("Needs", "Subscriptions"))
+    casa_and_subs = limit_rule(
+        "budget:Casa", "500", categories=("Casa", "Subscriptions"), source="notion"
+    )
+    subs_count = limit_rule(
+        "abbonamenti",
+        "5",
+        categories=("Subscriptions",),
+        tags=("piano_telefono",),
+        rule_type="count_limit",
+    )
+
+    # La riga Casa non ha la categoria esclusa: resta nel budget.
+    result = run(casa_and_subs, [phone_in_casa, phone_in_subs], exclusions=exclusions)
+    assert result.page_ids == (phone_in_casa.page_id,)
+    # Una regola del TOML (non un budget Notion) non subisce esclusioni.
+    assert run(subs_count, [phone_in_subs], exclusions=exclusions).value == Decimal("1")
+
+
+def test_results_ignore_the_callers_decimal_context() -> None:
+    import decimal
+
+    savings = limit_rule("savings:month", "23.05", rule_type="minimum_savings")
+    warning = limit_rule("budget:Fun", "123.45", categories=("Fun",))
+    savings_rows = [tx("123.10", income=("Salary",)), tx("100", outcome=("Needs", "Casa"))]
+    warning_rows = [tx("98.76", outcome=("Fun",))]
+    expected = (run(savings, savings_rows), run(warning, warning_rows))
+
+    with decimal.localcontext() as ctx:
+        ctx.prec = 2
+        assert (run(savings, savings_rows), run(warning, warning_rows)) == expected
+
+    assert expected[0].value == Decimal("23.10") and expected[0].state == "OK"
+    assert expected[1].state == "WARNING"
