@@ -758,3 +758,14 @@ def test_read_category_budgets_rejects_malformed_numbers(
 
     with pytest.raises(ValueError, match="Casa"):
         gateway.read_category_budgets()
+
+
+def test_read_category_budgets_rejects_duplicate_with_and_without_budget(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    gateway = _budget_gateway(
+        monkeypatch, [_budget_page("o1", "Casa", None), _budget_page("o2", "Casa", 100)]
+    )
+
+    with pytest.raises(ValueError, match="Casa"):
+        gateway.read_category_budgets()

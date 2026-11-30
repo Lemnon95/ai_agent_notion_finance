@@ -197,3 +197,32 @@ def test_committed_example_is_valid_and_uses_invented_values() -> None:
 def test_classification_transfer_categories_are_required(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="transfer_categories"):
         load_finance_rules(_write(tmp_path, '[checks]\npoker_hints = ["x"]\n'))
+
+
+@pytest.mark.parametrize("names", ['[""]', '["   "]', '["Prelievo", ""]'])
+def test_blank_category_names_are_rejected(tmp_path: Path, names: str) -> None:
+    with pytest.raises(ValueError, match="transfer_categories"):
+        load_finance_rules(_write(tmp_path, f"[classification]\ntransfer_categories = {names}\n"))
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        '[[budget_exclusions]]\ncategory = "Subscriptions"\ntag_any = ["piano_telefono"]\n',
+        '[[budget_exclusions]]\ncategory = "Subscriptions"\ntags_any = []\n',
+    ],
+)
+def test_budget_exclusion_typos_and_empty_tags_are_rejected(tmp_path: Path, snippet: str) -> None:
+    text = CLASSIFICATION + '[tags]\npiano_telefono = ["iliad"]\n' + snippet
+    with pytest.raises(ValueError, match="Subscriptions"):
+        load_finance_rules(_write(tmp_path, text))
+
+
+def test_absurd_limits_are_rejected(tmp_path: Path) -> None:
+    text = (
+        CLASSIFICATION
+        + '[tags]\nx = ["x"]\n[[rules]]\nid = "x"\nname = "X"\ntype = "spending_limit"\n'
+        + 'limit = "1E+1000001"\nfilter = { tags_any = ["x"] }\n'
+    )
+    with pytest.raises(ValueError, match="limit"):
+        load_finance_rules(_write(tmp_path, text))

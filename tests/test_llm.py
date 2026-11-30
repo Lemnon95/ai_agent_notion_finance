@@ -200,3 +200,23 @@ def test_unsupported_params_retry_keeps_model_kwargs_and_drops_only_per_call(
     assert calls[1]["model"] == "gpt-6-luna"
     # Nessun effetto globale: le chiamate successive non scartano parametri in silenzio.
     assert litellm.drop_params is False
+
+
+def test_system_prompt_routes_ai_credits_to_ai_category_when_present() -> None:
+    set_taxonomy(
+        Taxonomy(
+            accounts=["Hype"],
+            outcome_categories=["Wants", "Subscriptions", "AI"],
+            income_categories=["Other Income"],
+        )
+    )
+    prompt = llm._build_system_prompt()
+
+    assert "['Wants', 'AI']" in prompt
+    assert "deepseek" in prompt.casefold()
+
+
+def test_system_prompt_has_no_ai_rule_without_the_category() -> None:
+    _set_test_taxonomy()
+
+    assert "['Wants', 'AI']" not in llm._build_system_prompt()

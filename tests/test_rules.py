@@ -313,3 +313,15 @@ def test_results_ignore_the_callers_decimal_context() -> None:
 
     assert expected[0].value == Decimal("23.10") and expected[0].state == "OK"
     assert expected[1].state == "WARNING"
+
+
+def test_exclusions_never_apply_to_count_rules_even_from_notion() -> None:
+    exclusions = (
+        BudgetExclusion(category="Subscriptions", tags_any=frozenset({"piano_telefono"})),
+    )
+    rule = limit_rule(
+        "conteggio", "5", categories=("Subscriptions",), rule_type="count_limit", source="notion"
+    )
+    row = tx("10", name="operatore telefonico", outcome=("Needs", "Subscriptions"))
+
+    assert run(rule, [row], exclusions=exclusions).value == Decimal("1")
