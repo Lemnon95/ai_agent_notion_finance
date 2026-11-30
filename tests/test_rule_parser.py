@@ -122,3 +122,37 @@ def test_rules_leave_other_income_signals_to_llm() -> None:
         "ricevuto 5€ su hype da Marco per la spesa esselunga",
     ):
         assert parse_with_rules(text, _taxonomy()) is None, text
+
+
+def test_rules_leave_poker_site_withdrawal_to_llm() -> None:
+    # Oggi verrebbe letto come prelievo contanti (Hype -> Contanti).
+    assert parse_with_rules("prelievo dal sito di poker 20 euro hype", _taxonomy()) is None
+
+
+def test_rules_leave_poker_and_apparamento_texts_to_llm() -> None:
+    for text in (
+        "deposito pokerstars 50 euro hype",
+        "prelievo 888poker 30€ su hype",
+        "Apparamento hype 5 euro",
+        "apparamento conti prelievo 10€ da hype",
+    ):
+        assert parse_with_rules(text, _taxonomy()) is None, text
+
+
+def test_rules_abstain_on_configured_poker_hints() -> None:
+    text = "prelievo snai 30 euro hype"
+
+    without_hints = parse_with_rules(text, _taxonomy())
+    with_hints = parse_with_rules(text, _taxonomy(), abstain_hints=("Snai",))
+
+    assert without_hints is not None and without_hints.kind == "transfer"
+    assert with_hints is None
+
+
+def test_rules_poker_hints_match_whole_words_only() -> None:
+    result = parse_with_rules(
+        "spesa supermercato 27,90€ con hype oggi", _taxonomy(), abstain_hints=("spes",)
+    )
+
+    assert result is not None
+    assert result.transactions[0].outcome_categories == ["Needs", "Supermarket"]

@@ -71,6 +71,31 @@ def test_system_prompt_lists_accounts_and_asks_null_for_missing_account() -> Non
     assert "NON indica un account, usa null" in prompt
 
 
+def test_system_prompt_explains_poker_and_apparamento_when_in_taxonomy() -> None:
+    set_taxonomy(
+        Taxonomy(
+            accounts=["Hype"],
+            outcome_categories=["Needs", "Wants", "Casa", "Poker", "Apparamento"],
+            income_categories=["Other Income", "Poker", "Apparamento"],
+        )
+    )
+    prompt = llm._build_system_prompt()
+
+    assert "POKER" in prompt
+    assert "APPARAMENTO" in prompt
+    # Le due categorie sostituiscono la convenzione [MACRO, SPECIFICA].
+    assert "['Poker']" in prompt
+    assert "['Apparamento']" in prompt
+
+
+def test_system_prompt_omits_poker_and_apparamento_when_missing_from_taxonomy() -> None:
+    _set_test_taxonomy()
+    prompt = llm._build_system_prompt()
+
+    assert "POKER" not in prompt
+    assert "APPARAMENTO" not in prompt
+
+
 def _fake_response(content: str) -> Any:
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 

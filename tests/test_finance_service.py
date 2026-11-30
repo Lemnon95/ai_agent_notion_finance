@@ -359,3 +359,187 @@ def test_llm_outcome_for_reimbursing_someone_stays_outcome(monkeypatch: MonkeyPa
 
     assert gateway.saved[0].outcome_categories == ["Needs", "Supermarket"]
     assert gateway.saved[0].income_categories is None
+
+
+# --- Poker e Apparamento (passo 2 di FinanceGuardian) ---
+
+
+def _labels_taxonomy() -> Taxonomy:
+    return Taxonomy(
+        accounts=["Hype", "Contanti"],
+        outcome_categories=["Needs", "Wants", "Casa", "Fun", "Prelievo", "Poker", "Apparamento"],
+        income_categories=["Other Income", "Prelievo", "Poker", "Apparamento"],
+    )
+
+
+def _labels_payload(
+    text: str,
+    outcome: list[str] | None = None,
+    income: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "description": text,
+        "amount": 5,
+        "currency": "EUR",
+        "account": "Hype",
+        "date": dt.date.today().isoformat(),
+        "outcome_categories": outcome,
+        "income_categories": income,
+        "notes": None,
+    }
+
+
+def _labels_service(
+    monkeypatch: MonkeyPatch,
+    mode: str,
+    payload: dict[str, Any] | None,
+    poker_hints: tuple[str, ...] = (),
+) -> tuple[FinanceService, FakeGateway, list[str]]:
+    """Servizio con LLM finto: `calls` registra i testi passati all'LLM."""
+    set_taxonomy(_labels_taxonomy())
+    monkeypatch.setattr(settings, "rule_parser_mode", mode)
+    calls: list[str] = []
+
+    async def fake_extract(text: str) -> dict[str, Any]:
+        calls.append(text)
+        assert payload is not None, "l'LLM non doveva essere chiamato"
+        return payload
+
+    monkeypatch.setattr("app.finance_service.extract_transaction", fake_extract)
+    gateway = FakeGateway()
+    service = FinanceService(gateway=cast(Any, gateway), poker_hints=poker_hints)
+    return service, gateway, calls
+
+
+MODES = pytest.mark.parametrize("mode", ["conservative", "balanced"])
+
+
+@MODES
+def test_poker_deposit_is_saved_as_outcome_poker_only(monkeypatch: MonkeyPatch, mode: str) -> None:
+    text = "deposito su pokerstars 50 euro con hype"
+    service, gateway, calls = _labels_service(
+        monkeypatch, mode, _labels_payload(text, outcome=["Wants", "Poker"])
+    )
+
+    result = asyncio.run(service.process_text(text, chat_id=1))
+
+    assert result.parser == "llm"
+    assert calls == [text]
+    assert len(gateway.saved) == 1
+    # Poker sostituisce tutte le categorie dello stesso lato: niente MACRO.
+    assert gateway.saved[0].outcome_categories == ["Poker"]
+    assert not gateway.saved[0].income_categories
+
+
+@MODES
+def test_poker_site_withdrawal_is_income_poker_not_cash_transfer(
+    monkeypatch: MonkeyPatch, mode: str
+) -> None:
+    text = "prelievo dal sito di poker 20 euro hype"
+    service, gateway, calls = _labels_service(
+        monkeypatch, mode, _labels_payload(text, income=["Poker"])
+    )
+
+    result = asyncio.run(service.process_text(text, chat_id=2))
+
+    assert result.parser == "llm"
+    assert result.plan_kind == "single"
+    assert calls == [text]
+    assert len(gateway.saved) == 1
+    assert gateway.saved[0].income_categories == ["Poker"]
+    assert not gateway.saved[0].outcome_categories
+
+
+@MODES
+def test_configured_poker_hint_sends_withdrawal_to_llm(monkeypatch: MonkeyPatch, mode: str) -> None:
+    text = "prelievo snai 30 euro hype"
+    service, gateway, calls = _labels_service(
+        monkeypatch, mode, _labels_payload(text, income=["Poker"]), poker_hints=("snai",)
+    )
+
+    result = asyncio.run(service.process_text(text, chat_id=3))
+
+    assert result.parser == "llm"
+    assert calls == [text]
+    assert gateway.saved[0].income_categories == ["Poker"]
+
+
+@MODES
+@pytest.mark.parametrize(
+    "text",
+    [
+        "apparamento hype entrati 5 euro",
+        "apparamento hype +5",
+        "apparamento hype 5 euro in entrata",
+    ],
+)
+def test_apparamento_in_entrata_is_income_even_if_llm_picks_outcome(
+    monkeypatch: MonkeyPatch, mode: str, text: str
+) -> None:
+    service, gateway, _ = _labels_service(
+        monkeypatch, mode, _labels_payload(text, outcome=["Needs", "Apparamento"])
+    )
+
+    asyncio.run(service.process_text(text, chat_id=4))
+
+    assert len(gateway.saved) == 1
+    assert gateway.saved[0].income_categories == ["Apparamento"]
+    assert not gateway.saved[0].outcome_categories
+
+
+@MODES
+@pytest.mark.parametrize(
+    "text",
+    [
+        "apparamento hype usciti 5 euro",
+        "apparamento hype -5",
+        "apparamento conti hype 5€ in uscita",
+    ],
+)
+def test_apparamento_in_uscita_is_outcome_apparamento_only(
+    monkeypatch: MonkeyPatch, mode: str, text: str
+) -> None:
+    service, gateway, _ = _labels_service(
+        monkeypatch, mode, _labels_payload(text, outcome=["Needs", "Casa"])
+    )
+
+    asyncio.run(service.process_text(text, chat_id=5))
+
+    assert len(gateway.saved) == 1
+    # Mai Casa/Needs: l'apparamento sostituisce le categorie scelte dall'LLM.
+    assert gateway.saved[0].outcome_categories == ["Apparamento"]
+    assert not gateway.saved[0].income_categories
+
+
+@MODES
+@pytest.mark.parametrize("text", ["apparamento hype 5 euro", "Apparamento conti 12,50€ con hype"])
+def test_apparamento_without_direction_asks_instead_of_saving(
+    monkeypatch: MonkeyPatch, mode: str, text: str
+) -> None:
+    service, gateway, calls = _labels_service(monkeypatch, mode, None)
+
+    with pytest.raises(ValueError, match="missing direction"):
+        asyncio.run(service.process_text(text, chat_id=6))
+
+    assert calls == []
+    assert gateway.saved == []
+
+
+def test_bootstrap_loads_poker_hints_from_rules_file(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "default_account", None)
+    monkeypatch.setattr("app.finance_service.load_poker_hints", lambda: ("snai",))
+    service = FinanceService(gateway=cast(Any, FakeGateway()))
+
+    service.bootstrap()
+
+    assert service.poker_hints == ("snai",)
+
+
+def test_explicit_poker_hints_are_not_overridden_by_bootstrap(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "default_account", None)
+    monkeypatch.setattr("app.finance_service.load_poker_hints", lambda: ("snai",))
+    service = FinanceService(gateway=cast(Any, FakeGateway()), poker_hints=())
+
+    service.bootstrap()
+
+    assert service.poker_hints == ()
