@@ -179,7 +179,7 @@ def _excluded(
     Le esclusioni valgono solo per i budget di categoria letti da Notion, e solo per le righe che
     hanno davvero la categoria esclusa (non per altre categorie della stessa regola).
     """
-    if rule.source != "notion":
+    if rule.source != "notion" or rule.type != "spending_limit":
         return False
     tx_tags = tags_for(tx, tags)
     return any(

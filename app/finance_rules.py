@@ -17,7 +17,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, cast, get_args
 
-from .analysis.ledger import LedgerConfig
+from .analysis.ledger import LedgerConfig, valid_amount
 from .analysis.rules import BudgetExclusion, Rule, RuleFilter, RulePeriod, RuleType
 
 DEFAULT_RULES_PATH = Path(__file__).resolve().parent.parent / "config" / "finance_rules.toml"
@@ -48,12 +48,15 @@ def _string_list(path: Path, value: object, label: str) -> tuple[str, ...]:
     """Valida una lista di stringhe, come ``[checks]``: altrimenti ``ValueError``."""
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ValueError(f"{path}: {label} deve essere una lista di stringhe")
+    if any(not v.strip() for v in cast(list[str], value)):
+        raise ValueError(f"{path}: {label} contiene nomi vuoti")
     return tuple(cast(list[str], value))
 
 
 _RULE_KEYS = frozenset({"id", "name", "type", "limit", "filter", "enabled"})
 _FILTER_KEYS = frozenset({"categories_any", "tags_any"})
 _RESERVED_PREFIXES = ("savings:", "budget:")
+_EXCLUSION_KEYS = frozenset({"category", "tags_any"})
 
 
 def _section(data: Mapping[str, object], name: str, path: Path) -> Mapping[str, object]:
@@ -90,7 +93,7 @@ def _positive_amount(value: object, field: str) -> Decimal:
             ) from exc
     else:
         raise ValueError(f"{field} deve essere un numero decimale positivo, trovato {value!r}")
-    if not amount.is_finite() or amount <= 0:
+    if not valid_amount(amount):
         raise ValueError(f"{field} deve essere un numero decimale positivo, trovato {value!r}")
     return amount
 
@@ -227,12 +230,19 @@ def _load_budget_exclusions(
             raise ValueError(
                 f"{path}: ogni [[budget_exclusions]] deve avere una 'category' non vuota"
             )
+        unknown = sorted(set(raw) - _EXCLUSION_KEYS)
+        if unknown:
+            raise ValueError(
+                f"{path}: l'esclusione '{category}' ha campi sconosciuti: {', '.join(unknown)}"
+            )
         tags_any = _known_tags(
             path,
             raw.get("tags_any", []),
             f"tags_any dell'esclusione '{category}'",
             tags,
         )
+        if not tags_any:
+            raise ValueError(f"{path}: l'esclusione '{category}' deve avere almeno un tag")
         exclusions.append(BudgetExclusion(category=category, tags_any=tags_any))
     return tuple(exclusions)
 

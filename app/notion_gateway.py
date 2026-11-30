@@ -137,6 +137,7 @@ class NotionGateway:
         """
         db_id = self._relation_db_id("Outcome")
         budgets: dict[str, Decimal] = {}
+        without_budget: set[str] = set()
         cursor: str | None = None
         while True:
             q = cast(
@@ -151,6 +152,7 @@ class NotionGateway:
                 budget_prop = cast(dict[str, Any], props.get("Budget") or {})
                 number = budget_prop.get("number")
                 if budget_prop.get("type") != "number" or number is None:
+                    without_budget.add(name)
                     continue
                 budget = (
                     Decimal(str(number))
@@ -169,6 +171,11 @@ class NotionGateway:
                 cursor = cast(str, q["next_cursor"])
                 continue
             break
+        ambiguous = sorted(without_budget & set(budgets))
+        if ambiguous:
+            raise ValueError(
+                "Categorie duplicate in Notion, una con Budget e una senza: " + ", ".join(ambiguous)
+            )
         return budgets
 
     # ---------- READ TRANSACTIONS (sola lettura) ----------
