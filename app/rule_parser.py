@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
@@ -52,7 +53,22 @@ _IT_MONTH_DATE_RE = re.compile(
 )
 
 
-def parse_with_rules(text: str, taxonomy: Taxonomy) -> RuleParseResult | None:
+# Radici che chiedono sempre un'etichetta dell'LLM (Poker, Apparamento): "prelievo dal sito di
+# poker" non e un prelievo contanti. Sottostringhe, cosi coprono anche "pokerstars", "888poker".
+_LLM_LABEL_ROOTS = ("poker", "apparament")
+
+
+def parse_with_rules(
+    text: str, taxonomy: Taxonomy, abstain_hints: Sequence[str] = ()
+) -> RuleParseResult | None:
+    """
+    Casi semplici senza LLM. Restituisce None (decide l'LLM) anche per i testi di poker e
+    apparamento e per quelli che contengono una delle ``abstain_hints`` (parole intere, es. i nomi
+    dei siti di poker in ``[checks] poker_hints`` del TOML delle regole).
+    """
+    if _needs_llm_label(text, abstain_hints):
+        return None
+
     amount = _extract_amount(text)
     if amount is None:
         return None
@@ -369,6 +385,13 @@ def _with_macro(categories: list[str] | None, allowed: list[str]) -> list[str] |
     if macro and macro in allowed:
         return [macro, *categories]
     return categories
+
+
+def _needs_llm_label(text: str, abstain_hints: Sequence[str]) -> bool:
+    normalized = _normalize(text)
+    if any(root in normalized for root in _LLM_LABEL_ROOTS):
+        return True
+    return any(hint.strip() and _contains_word(text, hint) for hint in abstain_hints)
 
 
 def _contains_word(text: str, word: str) -> bool:

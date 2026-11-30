@@ -77,6 +77,43 @@ def _build_schema() -> dict[str, Any]:
     }
 
 
+def _special_label_lines(outcome: list[str], income: list[str]) -> list[str]:
+    """Regole per Poker e Apparamento, solo se le categorie esistono nella tassonomia Notion."""
+    lines: list[str] = []
+    if "Poker" in outcome or "Poker" in income:
+        lines += [
+            "",
+            "POKER (categoria 'Poker', senza MACRO):",
+            (
+                "- Deposito o ricarica su un sito di poker, iscrizione a un torneo, buy-in → "
+                "SPESA con outcome_categories = ['Poker']."
+            ),
+            (
+                "- Prelievo, incasso o vincita da un sito di poker → ENTRATA con "
+                "income_categories = ['Poker']. Non è un prelievo di contanti."
+            ),
+            (
+                "- Corsi, libri e abbonamenti per studiare il poker NON sono 'Poker': usa la "
+                "categoria della spesa (es. 'Subscriptions')."
+            ),
+        ]
+    if "Apparamento" in outcome or "Apparamento" in income:
+        lines += [
+            "",
+            "APPARAMENTO (categoria 'Apparamento', senza MACRO):",
+            (
+                "- 'apparamento' è una rettifica che allinea Notion al saldo reale di un conto, "
+                "senza causale: usa SOLO ['Apparamento'], mai 'Casa', 'Needs' o altre categorie."
+            ),
+            (
+                "- Soldi in più sul conto ('entrati', 'in entrata', '+5') → ENTRATA con "
+                "income_categories = ['Apparamento']; soldi in meno ('usciti', 'in uscita', '-5') "
+                "→ SPESA con outcome_categories = ['Apparamento']. 'amount' è sempre positivo."
+            ),
+        ]
+    return lines
+
+
 def _build_system_prompt() -> str:
     """
     Outcome: preferisci DUE categorie -> [MACRO, SPECIFICA].
@@ -185,6 +222,7 @@ def _build_system_prompt() -> str:
             "- Se non si adatta ad alcuna Income e 'Other Income' è disponibile, "
             "usa 'Other Income'."
         ),
+        *_special_label_lines(outcome, income),
         "",
         "ESEMPI (usa i nomi esatti delle liste):",
         "Input: 'ho comprato un videogioco su Steam con Hype 3,99€ ieri'",
