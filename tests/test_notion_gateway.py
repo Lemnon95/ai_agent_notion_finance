@@ -572,7 +572,8 @@ def test_update_categories_refuses_page_edited_since_preview(monkeypatch: Monkey
 
 @pytest.mark.parametrize("flag", ["archived", "in_trash"])
 def test_update_categories_refuses_archived_page(monkeypatch: MonkeyPatch, flag: str) -> None:
-    page = _current_page(**{flag: True})
+    page = _current_page()
+    page[flag] = True
     gateway, client = _update_gateway(monkeypatch, page)
 
     with pytest.raises(notion_gateway.StalePageError):
