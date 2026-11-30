@@ -5,12 +5,12 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passo 2 completo sul branch, in attesa del merge)
+**Ultimo aggiornamento:** 2026-11-30 (passo 2 completo e in `main`)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. Phase 1: passo 1 fatto, passo 2 in corso sul branch `feat/step2-labeling`.
+esistente. Phase 1: passi 1 e 2 fatti; prossimo il passo 3.
 
 Fatto il 2026-11-30:
 
@@ -52,7 +52,7 @@ Fatto il 2026-11-30:
 
 Numerazione del "Piano Incrementale" nel design.
 
-**Passo 2 – Etichettatura al salvataggio** (branch `feat/step2-labeling`, non ancora in `main`):
+**Passo 2 – Etichettatura al salvataggio**: fatto, in `main` (fast-forward da `feat/step2-labeling`).
 
 - Fatto: test red (`bf38f00`); prompt `Poker`/`Apparamento` in `app/llm.py`, astensione del
   parser su "poker"/"apparament" e sulle `[checks] poker_hints`, loader `app/finance_rules.py`
@@ -61,7 +61,10 @@ Numerazione del "Piano Incrementale" nel design.
   sulla direzione dell'apparamento, `Poker`/`Apparamento` esclusive sul loro lato,
   `_user_error_message` in `telegram_bot.py`. Run: 20 passi, circa 0,013 $, 2 file, nessun test
   toccato, `make check` verde (170 test).
-- Resta: merge in `main` su richiesta dell'utente, poi riavvio del bot.
+- Smoke con LLM e Notion reali in sola lettura (salvataggio finto, `RULE_PARSER_MODE`
+  `conservative`): 11 casi su 11 come atteso (deposito, prelievo, torneo, hint di un sito, corso
+  di studio che resta `Subscriptions`, apparamento in entrata/uscita/senza direzione,
+  supermercato e prelievo contanti invariati).
 
 **Passo 3 – Script di revisione delle righe storiche** (legge Notion reale; il file privato aiuta
 a riconoscere i casi):
@@ -95,9 +98,7 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 
 ## In Attesa Dall'Utente
 
-- Decidere il `Budget` di `Eating Out and Takeway` (in Notion un valore diverso da quello
-  concordato; dettagli nel file locale).
-- Riavviare il bot dopo il merge del passo 2.
+- Riavviare il bot, se acceso, per caricare il passo 2.
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
 - Popolare il DB `Accantonamenti` (buste e bankroll, saldi dalla pagina di ripartizione) prima
   del passo 9.
