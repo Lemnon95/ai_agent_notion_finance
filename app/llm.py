@@ -96,6 +96,10 @@ def _special_label_lines(outcome: list[str], income: list[str]) -> list[str]:
                 "- Corsi, libri e abbonamenti per studiare il poker NON sono 'Poker': usa la "
                 "categoria della spesa (es. 'Subscriptions')."
             ),
+            (
+                "- Partite di poker dal vivo tra amici (a casa di qualcuno, serate) NON sono "
+                "'Poker': la spesa è ['Wants', 'Fun'], la vincita è un'ENTRATA 'Other Income'."
+            ),
         ]
     if "Apparamento" in outcome or "Apparamento" in income:
         lines += [

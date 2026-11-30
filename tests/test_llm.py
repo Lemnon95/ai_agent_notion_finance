@@ -86,6 +86,9 @@ def test_system_prompt_explains_poker_and_apparamento_when_in_taxonomy() -> None
     # Le due categorie sostituiscono la convenzione [MACRO, SPECIFICA].
     assert "['Poker']" in prompt
     assert "['Apparamento']" in prompt
+    # Le partite dal vivo tra amici restano Fun (scelta dell'utente del 2026-11-30).
+    assert "dal vivo" in prompt
+    assert "['Wants', 'Fun']" in prompt
 
 
 def test_system_prompt_omits_poker_and_apparamento_when_missing_from_taxonomy() -> None:
