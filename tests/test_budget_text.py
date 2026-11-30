@@ -244,3 +244,12 @@ def test_budget_status_formats_huge_amounts_accepted_by_the_engine() -> None:
     text = render_budget_status(report(rules=huge))
 
     assert "Risparmio minimo mensile" in text
+
+
+def test_blank_only_parts_do_not_count_towards_the_message_cap() -> None:
+    long_line = "z" * TELEGRAM_MAX_CHARS
+    text = "\n\n".join([long_line] * 4)
+
+    parts = split_message(text)
+
+    assert parts == [long_line] * 4

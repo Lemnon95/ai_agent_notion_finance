@@ -57,3 +57,13 @@ def test_month_check_rejects_years_out_of_range(month: str) -> None:
         month_check.main(["--month", month, "--today", "2026-03-20"])
 
     assert exc_info.value.code == 2
+
+
+@pytest.mark.parametrize("today", ["0001-01-01", "9999-12-31"])
+def test_month_check_rejects_today_out_of_range_without_month(today: str) -> None:
+    month_check = importlib.import_module("scripts.month_check")
+
+    with pytest.raises(SystemExit) as exc_info:
+        month_check.main(["--today", today])
+
+    assert exc_info.value.code == 2

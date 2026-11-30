@@ -451,3 +451,22 @@ def test_rendering_and_splitting_run_in_the_worker_thread(
     assert _texts(message)
     assert threads
     assert threading.get_ident() not in threads
+
+
+def test_read_only_commands_do_not_hold_the_update_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "telegram_allowed_user_ids", frozenset({OWNER_ID}))
+    service = SimpleNamespace(
+        bootstrap=lambda: None, check_model_shutdown=lambda: None, model_warning=None
+    )
+
+    application = bot.build_application(service=service)  # type: ignore[arg-type]
+
+    blocking = {
+        command: handler.block
+        for handler in application.handlers[0]
+        if isinstance(handler, CommandHandler)
+        for command in handler.commands
+    }
+    # Un /report lento non deve ritardare la registrazione di una spesa inviata subito dopo.
+    assert blocking["budget"] is False
+    assert blocking["report"] is False
