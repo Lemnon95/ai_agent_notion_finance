@@ -808,11 +808,11 @@ def test_taxonomy_and_budgets_refuse_incomplete_pagination(monkeypatch: MonkeyPa
         gateway.read_category_budgets()
 
 
-def test_truncated_relation_is_reported_as_unresolved(monkeypatch: MonkeyPatch) -> None:
+def test_truncated_relation_makes_the_read_fail(monkeypatch: MonkeyPatch) -> None:
+    # Una relation troncata darebbe conti parziali: meglio un report UNKNOWN.
     page = _tx_page("tx-1", "spesa", 10, "2026-11-01", outcome=("out-needs",))
     page["properties"]["Outcome"]["has_more"] = True
     gateway, _ = _tx_gateway(monkeypatch, [page])
 
-    row = gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))[0]
-
-    assert "Outcome" in row.unresolved_relations
+    with pytest.raises(RuntimeError, match="troncata"):
+        gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
