@@ -211,3 +211,9 @@ __marimo__/
 
 # Contesto finanziario personale, solo locale
 docs/private/
+
+# Brief e rapporti temporanei delle review (Codex)
+.tmp/
+
+# Configurazione reale delle regole FinanceGuardian (valori personali)
+config/finance_rules.toml

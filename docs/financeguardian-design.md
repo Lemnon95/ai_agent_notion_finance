@@ -1,9 +1,9 @@
 # FinanceGuardian: Budget, Regole E Analisi Nel Bot
 
 **Data:** 2026-11-27
-**Stato:** visione concordata, **non implementata** (lettura transazioni gia presente:
-`NotionGateway.query_transactions`). Restano domande aperte (sotto) da chiudere
-prima di scrivere il motore.
+**Stato (2026-11-30):** design concordato e rivisto. Implementata solo la lettura
+`NotionGateway.query_transactions`. Nessuna domanda aperta blocca la Phase 1. Stato del lavoro e
+prossimi passi: [`CHECKPOINT.md`](CHECKPOINT.md).
 
 ## Origine
 
@@ -38,7 +38,7 @@ Bot:  Novembre 2026 (al 20)
       ❌ Delivery           3 / 2 ordini
       ✅ AI e abbonamenti    48 € / 70 €
       ✅ Barbiere           1 / 2 visite
-      ⏳ Risparmio          250 € / 420 € (si valuta a fine mese)
+      ⏳ Risparmio          250 € / 300 € (si valuta a fine mese)
 ```
 
 **3. Report mensile riconciliato:**
@@ -88,97 +88,165 @@ SQLAlchemy/Alembic, Typer, uv (il repo usa pip-tools), Docker, APScheduler, pand
 problema dei 250 MB su Lambda), una tassonomia parallela di ~25 categorie con pipeline di
 classificazione a 7 livelli.
 
-## Proposte Tecniche
+## Architettura Del Motore
 
-Da confermare quando si implementa, ma gia ragionate.
+Aggiornata il 2026-11-30 dopo la revisione Codex. Dove questa sezione e le "Decisioni Del
+2026-11-30" divergono da testi piu vecchi, **prevalgono queste**.
 
 ### Struttura
 
 ```
 app/
-  (lato scrittura esistente: invariato)
-  notion_gateway.py   + query_transactions(start, end)   # sola lettura, paginata
+  (lato scrittura esistente)
+  notion_gateway.py   query_transactions(start, end)   # fatto: sola lettura, paginata
+                      update_categories(...)           # da fare: per lo script di revisione
   analysis/           # puro: niente I/O, niente LLM
-    ledger.py         # LedgerEntry (Decimal) + assegnazione del tipo
-    rules.py          # modelli Pydantic delle regole + evaluate()
+    records.py        # StoredTx (spostato da app/models.py)
+    ledger.py         # assegnazione del tipo + anomalie
+    rules.py          # modelli delle regole + evaluate()
     report.py         # MonthReport strutturato
-config/finance_rules.toml   # tomllib e in stdlib: zero dipendenze nuove
+config/finance_rules.example.toml   # committato, valori inventati
+config/finance_rules.toml           # reale, in .gitignore (valori e parole chiave personali)
 ```
 
-Il motore restituisce oggetti strutturati e serializzabili (`MonthReport`), mai testo gia
-formattato: Telegram, l'LLM e la futura Mini App leggono lo stesso oggetto.
+`tomllib` e in stdlib: zero dipendenze nuove. Il gateway importa da `app/analysis/`, mai il
+contrario. Il motore restituisce oggetti strutturati e serializzabili (`MonthReport`), mai testo
+gia formattato: Telegram, l'LLM e la futura Mini App leggono lo stesso oggetto.
 
-### Classificazione Delle Righe
+### Tipi Del Ledger E Precedenza
 
-Ogni riga Notion riceve esattamente un tipo: `expense`, `income`, `transfer`, `savings`, `poker`,
-`adjustment`, `unclassified`. Le categorie Notion restano la tassonomia; per le distinzioni che
-non coprono (delivery, DeepSeek, barbiere) si usano tag a parole chiave sul `Name`, definiti in
-configurazione. Le categorie e i tag servono da filtri delle regole; non dividono le righe in
-gruppi, quindi una riga puo soddisfare piu regole.
+Ogni riga riceve **esattamente un tipo**. Si applica la **prima** regola che corrisponde:
+
+| # | Condizione | Tipo | Entra nei totali effettivi? |
+|---|---|---|---|
+| 1 | `Amount` mancante, oppure `Outcome` e `Income` entrambi valorizzati (XOR violato) | `unclassified` | no (anomalia) |
+| 2 | Categoria `Apparamento` (in `Outcome` o `Income`) | `adjustment` | no (totale mostrato a parte) |
+| 3 | Categoria `Poker` | `poker` | no (muove il bankroll) |
+| 4 | Collegata a una busta (solo quando esistera il DB `Accantonamenti`; prima mai) | `sinking` | no (muove la busta) |
+| 5 | Categoria o account in `legacy_categories` / `legacy_accounts` (es. `Risparmio`), **anche se la riga ha un account** | `legacy` | no |
+| 6 | Categoria in `transfer_categories` (es. `Prelievo`) | `transfer` | no |
+| 7 | Altre categorie `Outcome` | `expense` | si, spese effettive |
+| 8 | Altre categorie `Income` (interessi inclusi) | `income` | si, entrate effettive |
+| 9 | Nessuna categoria | `unclassified` | no (anomalia) |
+
+Note:
+
+- `legacy` e `transfer` hanno lo stesso effetto sui totali (fuori da spese ed entrate effettive):
+  la distinzione serve solo al report.
+- Un trasferimento a una sola gamba (nessuna riga opposta con stesso importo, data ±1 giorno e
+  stessa categoria) resta `transfer` ma compare tra le anomalie.
+- Relation non risolte (`StoredTx.unresolved_relations`): il tipo si calcola sui titoli risolti e la
+  riga compare tra le anomalie.
+- Nessun account: il tipo si calcola normalmente, la riga compare tra le anomalie.
+- Il tipo `savings` delle prime bozze **non esiste piu**: il risparmio e un flusso calcolato, vedi
+  "Risparmio Libero".
+
+### Righe Senza Data
+
+`query_transactions(start, end)` di default le esclude (non rientrano nel filtro per data). Il
+report del mese usa la chiamata di default per tutti i totali, poi conta a parte le righe senza
+data con una query dedicata (`include_undated=True` su un intervallo vuoto oppure un metodo
+apposito) e le mostra come anomalia "N righe senza data", **senza attribuirle al mese**. Il bot
+salva solo date senza orario, quindi i confini del mese non hanno problemi di fuso; righe con
+orario inserite a mano vengono convertite a `Europe/Rome` (comportamento del filtro Notion ai
+confini da verificare se capitano).
 
 ### Regole
 
 Tre tipi per l'MVP:
 
-- `spending_limit`: somma degli importi filtrati ≤ limite (copre anche il "merchant limit" con un
-  filtro per tag);
+- `spending_limit`: somma degli importi filtrati ≤ limite;
 - `count_limit`: numero di transazioni filtrate ≤ limite;
-- `minimum_savings`: obiettivo minimo, valutato a fine periodo.
+- `minimum_savings`: obiettivo minimo sul flusso dei risparmi liberi, valutato a fine periodo.
+
+Fonti dei limiti:
+
+- **Limite di una categoria** → solo la property `Budget` della categoria `Outcome` in Notion,
+  esclusi `ignore_budget_categories` (`Wants`, `Needs`, `Savings`) e le categorie legacy. Mai
+  duplicato nel TOML.
+- **Limite su un tag** (es. DeepSeek, sottoinsieme di una categoria) → `spending_limit` nel TOML
+  con filtro per tag. Ammesso: non e un limite di categoria.
+- **Conteggi** (delivery, barbiere) → `count_limit` nel TOML.
+- **Esclusioni** dal budget di una categoria (es. piano telefonico da `Subscriptions`) → TOML,
+  per tag.
+- **Obiettivi di risparmio** (mensile e annuale) → TOML, sezione `[savings]`.
 
 Stati: `OK`, `WARNING` (soglia, es. 80%), `LIMIT_REACHED`, `VIOLATED`, `PENDING` (obiettivo minimo
 a periodo non concluso), `UNKNOWN` (dati mancanti o errore Notion), `DISABLED`.
 
-Anomalie (rettifiche senza causale, righe non classificate) non sono regole: sono controlli che
+Anomalie (apparamenti, righe non classificate, senza account, senza data, trasferimenti a una
+gamba, relation non risolte, probabile poker non etichettato) non sono regole: sono controlli che
 compaiono nel report.
 
-Esempio di configurazione:
+### Tag E Parole Chiave
+
+Due usi distinti, in sezioni diverse del TOML:
+
+- `[tags]`: parole chiave sul `Name` che **producono tag** usati come filtri delle regole
+  (delivery, DeepSeek, barbiere, piano telefonico).
+- `[checks]`: parole chiave che **segnalano soltanto** una possibile etichetta mancante (es. nomi
+  dei siti di poker senza categoria `Poker`). Non cambiano mai il tipo di una riga.
+
+Esempio di configurazione (`config/finance_rules.example.toml`, **valori inventati**; i valori
+reali stanno in `config/finance_rules.toml`, non committato):
 
 ```toml
 [classification]
-transfer_categories = ["Prelievo", "Risparmio"]
-savings_accounts    = ["Risparmio"]          # da confermare, vedi domande aperte
+transfer_categories      = ["Prelievo"]
+legacy_categories        = ["Risparmio"]
+legacy_accounts          = ["Risparmio"]
+ignore_budget_categories = ["Wants", "Needs", "Savings"]
 
 [tags]
-delivery = ["deliveroo", "glovo", "just eat"]
-deepseek = ["deepseek"]
-barbiere = ["barbiere"]
+delivery        = ["deliveroo", "glovo", "just eat"]
+deepseek        = ["deepseek"]
+barbiere        = ["barbiere"]
+piano_telefono  = ["operatore telefonico"]
 
-[[rules]]
-id = "cibo-fuori"
-name = "Cibo fuori casa"
-type = "spending_limit"
-filter = { outcome_any = ["Eating Out and Takeway"] }
-limit = "150.00"
-warn_at = 0.8
+[checks]
+poker_hints = ["sito poker", "torneo"]
+
+[savings]
+monthly_goal = "300.00"
+annual_goal  = "3600.00"
 
 [[rules]]
 id = "delivery"
 name = "Delivery"
 type = "count_limit"
 filter = { tags_any = ["delivery"] }
-limit = 2
+limit = 3
+
+[[rules]]
+id = "deepseek"
+name = "Crediti DeepSeek"
+type = "spending_limit"
+filter = { tags_any = ["deepseek"] }
+limit = "15.00"
+
+[[budget_exclusions]]
+category = "Subscriptions"
+tags_any = ["piano_telefono"]
 ```
 
 ### Regole Iniziali Dell'Utente
 
-Rivista il 2026-11-30: niente regole su piu categorie. Ogni limite in euro e il `Budget` di una
-categoria Notion; il TOML aggiunge solo conteggi, tag ed esclusioni.
+Quali regole esistono e da dove prendono il limite. I **valori reali** stanno nel TOML non
+committato e nel file locale [`docs/private/user-finance-context.md`](private/user-finance-context.md).
 
-| Regola | Limite | Periodo | Dove |
-|---|---:|---|---|
-| Cibo fuori casa (`Eating Out and Takeway`) | 150 € | mensile | `Budget` Notion |
-| Delivery | 2 ordini | mensile | TOML, tag |
-| `Casa` | da impostare | mensile | `Budget` Notion |
-| `Vestiario` | da impostare | mensile | `Budget` Notion |
-| AI e abbonamenti (`Subscriptions`, escluso piano telefonico) | 70 € | mensile | `Budget` Notion + tag di esclusione nel TOML |
-| Crediti DeepSeek | 10 € | mensile | TOML, tag |
-| Barbiere | 40 € e 2 appuntamenti | mensile | `Budget` Notion + `count_limit` nel TOML |
-| Risparmio personale | minimo 420 € | mensile | `Budget` Notion (obiettivo) |
+| Regola | Tipo | Fonte del limite |
+|---|---|---|
+| Cibo fuori casa (`Eating Out and Takeway`) | `spending_limit` | `Budget` Notion |
+| `Casa`, `Vestiario` (separati) | `spending_limit` | `Budget` Notion |
+| AI e abbonamenti (`Subscriptions`, escluso piano telefonico) | `spending_limit` | `Budget` Notion + esclusione TOML |
+| `Barbiere` | `spending_limit` + `count_limit` | `Budget` Notion + TOML |
+| Delivery | `count_limit` | TOML, tag |
+| Crediti DeepSeek | `spending_limit` | TOML, tag |
+| Risparmio libero mensile e annuale | `minimum_savings` | TOML `[savings]` |
 
-L'iniziale "Casa e abbigliamento 150 €" combinato era un requisito sbagliato: sostituito da due
-budget separati su `Casa` e `Vestiario`.
-
-Obiettivo annuale: accantonare almeno 5.000 €.
+L'iniziale "Casa e abbigliamento" combinato era un requisito sbagliato: sostituito da due budget
+separati. L'obiettivo di risparmio **non** usa piu il `Budget` delle categorie di risparmio, che
+sono legacy.
 
 ## Invarianti Contabili Da Testare
 
@@ -215,9 +283,9 @@ dal repo.
 
 ## Decisioni Del 2026-11-30
 
-- **Classificazione fine: entrambe.** Nuove categorie Notion dove la distinzione serve davvero
-  (l'LLM le usera gia in scrittura), piu tag a parole chiave sul `Name` in configurazione come
-  rete di sicurezza e per i movimenti passati. Da definire quali categorie creare.
+- **Classificazione fine: entrambe.** Categorie Notion dove la distinzione cambia il tipo della
+  riga (`Poker`, `Apparamento`), tag a parole chiave sul `Name` per i filtri delle regole
+  (delivery, DeepSeek). Vedi "Tag E Parole Chiave".
 - **Risparmio: flusso mensile dei risparmi liberi** (sostituisce la "misura netta sui conti di
   risparmio" decisa prima nella stessa giornata). Vedi "Accantonamenti (Buste Virtuali)".
 - **Poker: categoria Notion `Poker`** (in `Outcome` e in `Income`), che sostituisce la prima idea
@@ -235,8 +303,11 @@ dal repo.
   budget e spese effettive) e il report mostra il totale del mese come indicatore di precisione
   del tracciamento. "Apparamento" e il termine che l'utente usa per allineare Notion al saldo
   reale di un conto: e senza causale per definizione. Le righe storiche si correggono con lo
-  stesso script di revisione del poker (eccezioni note nel file locale, vedi sotto).
-- **Righe senza data**: compaiono nel report come anomalia, mai scartate in silenzio.
+  stesso script di revisione del poker (eccezioni note nel file locale, vedi sotto). **Direzione
+  non indicata** (es. "apparamento hype 5 euro"): il bot non salva e chiede se i soldi sono
+  entrati o usciti, come gia fa quando manca l'account; "+5", "-5", "entrati", "usciti" bastano.
+- **Righe senza data**: compaiono nel report come anomalia, mai scartate in silenzio (vedi
+  "Righe Senza Data").
 - **Budget per categoria dalla property Notion `Budget`** (proposta dell'utente, da dettagliare):
   vedi sotto.
 
@@ -260,8 +331,8 @@ Conseguenze:
   riconosciute come tipo a parte (legacy), non come entrate.
 - I budget delle macro-categorie (`Wants`, `Needs`) **non vengono valutati** (decisione utente):
   il TOML elenca le categorie da ignorare.
-- Il TOML resta per cio che una property per categoria non esprime: `count_limit`, filtri per tag
-  (delivery, DeepSeek), esclusioni, parole chiave di classificazione.
+- Il TOML resta per cio che una property per categoria non esprime: vedi "Regole" e "Tag E Parole
+  Chiave".
 
 ## Accantonamenti (Buste Virtuali)
 
@@ -312,8 +383,11 @@ manuale) ha tipo `sinking`: compare nel report, non pesa su budget di categoria 
 riduce la busta. Una riga `Income` collegata (rimborso) la aumenta. Se la busta non basta va in
 negativo e il report la segnala "scoperta": niente righe divise in due tipi (invariante 1).
 
-**Saldo busta** = Saldo iniziale + quote maturate − pagamenti collegati con data ≥ Data saldo
-iniziale.
+**Saldo busta** = Saldo iniziale + quote maturate − righe `Outcome` collegate + righe `Income`
+collegate (rimborsi), contando solo le righe con data **strettamente successiva** a `Data saldo
+iniziale`. Il saldo iniziale e il saldo a fine giornata del ribasamento: i movimenti di quel giorno
+si considerano gia inclusi, anche se sono piu di uno. Per questo si ribasa a fine giornata, dopo
+aver registrato i pagamenti del giorno.
 
 **Ribasamento:** unica operazione di ciclo di vita. Saldo iniziale := saldo calcolato oggi, Data
 := oggi, eventuale nuova Scadenza/Importo. Serve dopo il pagamento a scadenza, per cambiare quota,
@@ -321,20 +395,22 @@ correggere un errore, spostare soldi tra buste o ricaricare il bankroll. Lo stor
 cronologia delle pagine Notion; nessun DB di movimenti tra buste.
 
 **Bankroll poker:** busta di `Tipo = bankroll`, senza quota ne scadenza. Saldo = Saldo iniziale +
-righe con `Income = Poker` − righe con `Outcome = Poker`, dal ribasamento. Il saldo sui siti non e
+righe con `Income = Poker` − righe con `Outcome = Poker`, con data strettamente successiva al
+ribasamento. Il saldo sui siti non e
 tracciato in Notion: il bankroll misura la parte sui conti.
 
 ### Risparmio Libero
 
-- **Flusso del mese** (obiettivo 420 €) = entrate effettive − spese effettive − somma delle quote
-  maturate nel mese. Esclusi: trasferimenti, righe `poker`, righe `sinking`, legacy.
+- **Flusso del mese** (confrontato con l'obiettivo mensile del TOML) = entrate effettive − spese
+  effettive − somma delle quote maturate nel mese. Esclusi: trasferimenti, righe `poker`, righe `sinking`, legacy.
 - Gli interessi del conto centrale sono entrate effettive e vanno ai liberi.
 - Lo stipendio conta nel mese in cui arriva, per scelta dell'utente.
 - Le riallocazioni (ribasamenti che spostano soldi tra buste e liberi) compaiono in una riga
-  separata del report e non entrano nei 420 €.
+  separata del report e non entrano nell'obiettivo.
 - **Stock dei liberi** = liquidita reale totale − bankroll − buste. Non si memorizza. Il controllo
   di quadratura e sulla liquidita di **tutti** i conti (non solo quello centrale, per i soldi in
-  transito verso i conti di spesa): stock dei liberi ≥ 0 e variazione reale tra due istantanee ≈ flusso calcolato.
+  transito verso i conti di spesa): stock dei liberi ≥ 0 e variazione reale tra due istantanee ≈
+  flusso calcolato.
 
 ### Rinviato
 
@@ -350,9 +426,7 @@ anomalie) sono nel file locale non committato [`docs/private/user-finance-contex
 
 ## Domande Aperte
 
-1. **Categorie Notion nuove**: `Barbiere`, `Casa`, `Vestiario` e `Subscriptions` esistono gia;
-   resta da capire se servono altre categorie. Non blocca il task 2: i tag coprono intanto le
-   stesse distinzioni.
+1. **Categorie Notion nuove**: chiusa per ora (`Poker` e `Apparamento` create; il resto con i tag).
 2. **Conti di risparmio**: superata dal modello delle buste (2026-11-30).
 3. **Poker e rettifiche**: risolte con le categorie `Poker` e `Apparamento` (2026-11-30).
 4. **Rimborsi**: riducono la spesa della categoria originale, o restano entrate (comportamento
@@ -367,26 +441,33 @@ anomalie) sono nel file locale non committato [`docs/private/user-finance-contex
 
 ## Piano Incrementale
 
-**Phase 1: motore e Telegram**
+**Phase 1: motore e Telegram** (ordine aggiornato il 2026-11-30; dettagli operativi dei passi
+in corso in [`CHECKPOINT.md`](CHECKPOINT.md))
 
-1. `NotionGateway.query_transactions(start, end)`: lettura paginata, testata con client finto.
-2. `analysis/ledger.py`: assegnazione del tipo + test di partizione con fixture sintetica.
-3. `analysis/rules.py`: tre tipi di regola, stati, caricamento della configurazione TOML.
-4. `scripts/month_check.py --month 2026-11` + target `make`: stampa lo stato delle regole del mese,
+1. ✅ `NotionGateway.query_transactions(start, end)`: lettura paginata, testata con client finto.
+2. Etichettatura al salvataggio: prompt LLM e parser regolistico per `Poker` e `Apparamento`.
+3. Script di revisione delle righe storiche (anteprima, poi scrittura delle sole proposte
+   approvate) + `NotionGateway.update_categories`.
+4. `app/analysis/`: `StoredTx` in `records.py`, `ledger.py` con la tabella di precedenza, test di
+   partizione con fixture sintetica.
+5. `analysis/rules.py`: tre tipi di regola, stati, `Budget` da Notion, TOML (example committato,
+   reale ignorato).
+6. `scripts/month_check.py --month YYYY-MM` + target `make`: stampa lo stato delle regole del mese,
    da confrontare a mano con l'analisi reale dell'utente. Legge Notion reale, non scrive.
-5. Comandi Telegram `/budget` e `/report [YYYY-MM]`.
-6. Riga di stato delle regole toccate dopo ogni salvataggio.
+7. Comandi Telegram `/budget` e `/report [YYYY-MM]`.
+8. Riga di stato delle regole toccate dopo ogni salvataggio.
+9. Buste virtuali (DB `Accantonamenti`, tipo `sinking`, risparmio libero al netto delle quote).
 
 **Phase 2: monitoraggio proattivo** (dopo la decisione sull'hosting)
 
-7. Lettura del DB `Subscriptions` e avvisi di rinnovo.
-8. Notifiche programmate con deduplica sui cambi di stato.
+10. Lettura del DB `Subscriptions` e avvisi di rinnovo.
+11. Notifiche programmate con deduplica sui cambi di stato.
 
 **Phase 3: consulente AI**
 
-9. Report discorsivo dell'LLM a partire da `MonthReport` (solo aggregati).
-10. Raccomandazioni persistenti: proposta → accettata → regola attiva → misura dell'effetto.
+12. Report discorsivo dell'LLM a partire da `MonthReport` (solo aggregati).
+13. Raccomandazioni persistenti: proposta → accettata → regola attiva → misura dell'effetto.
 
 **Phase 4: Telegram Mini App**
 
-11. Endpoint JSON autenticato con `initData` + pagina con grafici (budget, categorie, storico).
+14. Endpoint JSON autenticato con `initData` + pagina con grafici (budget, categorie, storico).

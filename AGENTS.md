@@ -48,6 +48,8 @@ Stack principale:
   sui dati. Dettagli personali vanno li, mai nei file committati.
 - `docs/financeguardian-design.md`: design del motore di budget (decisioni e domande aperte).
 - `docs/CHECKPOINT.md`: stato del lavoro e prossimi passi.
+- `docs/codex-review.md` + `scripts/codex_review.sh`: come lanciare una review indipendente con
+  Codex Sol 6.2 High (sola lettura) quando l'utente la chiede.
 - `scripts/*.py`: diagnostica, smoke test LLM e dump tassonomia.
 
 ## Flusso Runtime

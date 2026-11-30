@@ -33,14 +33,8 @@ Regole applicative:
 
 ## Accounts
 
-Il bot legge i titoli dalla property `Name`. Al momento la tassonomia reale include:
-
-- `Trade Republic`
-- `Revolut`
-- `Risparmio`
-- `Poste Italiane`
-- `Contanti`
-- `Hype`
+Il bot legge i titoli dalla property `Name`. L'elenco reale si legge da Notion
+(`make taxonomy-dump`) e non va copiato nei documenti; nei test si usa una tassonomia finta.
 
 ## Outcome
 

@@ -63,6 +63,9 @@ sono i valori ammessi a runtime.
   2026-11-27 e rivisto il 2026-11-30 (budget dalla property Notion `Budget`, buste virtuali,
   categorie `Poker`/`Apparamento`). Implementata solo la lettura
   `NotionGateway.query_transactions`. Vedi `docs/financeguardian-design.md`.
+- Review indipendente con Codex Sol 6.2 High ("fai fare un check a Codex"): procedura in
+  `docs/codex-review.md`; da WSL si lancia `scripts/codex_review.sh <blocco>` (copia il repo su
+  disco Windows, perche il sandbox di Codex non legge WSL).
 - Principio: l'LLM etichetta le transazioni al salvataggio; il motore di analisi legge solo le
   etichette salvate e non chiama mai l'LLM.
 - Abitudini reali di registrazione dell'utente e osservazioni sui dati: file locale non committato

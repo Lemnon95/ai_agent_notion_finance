@@ -154,8 +154,9 @@ Contratto validato:
 
 - `ExtractedTx`: output LLM normalizzato e validato.
 - `NotionTx`: payload applicativo pronto per il gateway.
-- `StoredTx`: dataclass frozen per le righe *lette* da Notion, senza validazione (campi mancanti
-  = `None`). Destinato a spostarsi in `app/analysis/` quando nasce il motore.
+- `StoredTx`: dataclass frozen per le righe *lette* da Notion, senza validazione. Campi mancanti:
+  `amount`, `date`, `url` = `None`; `name` = stringa vuota; relation = tuple vuote;
+  `unresolved_relations` = dict vuoto. Destinato a `app/analysis/records.py` (passo 4 del piano).
 
 Regole:
 
