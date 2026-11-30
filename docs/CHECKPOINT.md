@@ -5,12 +5,12 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passo 4 pronto sul branch `feat/step4-ledger`)
+**Ultimo aggiornamento:** 2026-11-30 (passo 4 in `main`; prossimo il passo 5)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. Phase 1: passi 1–3 fatti; prossimo il passo 4.
+esistente. Phase 1: passi 1–4 fatti; prossimo il passo 5.
 
 Fatto il 2026-11-30:
 
@@ -81,18 +81,18 @@ Numerazione del "Piano Incrementale" nel design.
   Copia del CSV applicato, con le categorie precedenti, in
   `.tmp/label-review-applied-2026-11-30.csv` (locale).
 
-**Passo 4 – `app/analysis/`**: fatto sul branch `feat/step4-ledger`, in attesa dell'ok al merge.
+**Passo 4 – `app/analysis/`**: fatto, in `main`.
 `records.py` (`StoredTx`, re-export in `app/models.py`), `ledger.py` (`classify`, `build_ledger`,
 `Ledger.totals`, anomalie, abbinamento dei trasferimenti). Worker DeepSeek; review Codex (2 P1 e
 3 P2) corretta dall'orchestratore, ricontrollo con ultimi casi limite chiusi (tetto 1E+30 agli
 importi, trap Decimal espliciti). Limite noto nel design: abbinamento greedy con piu categorie di
 trasferimento sulla stessa riga. `make check` verde (264 test).
 
-**Rietichettatura accantonamenti** (prima del passo 6): 94 righe mensili registrate come spese →
-`Outcome = Risparmio` (legacy). Proposte in `.tmp/accantonamenti-proposte.md`, candidate in
-`.tmp/setaside-candidates.json`, script temporaneo nello scratchpad (non nel repo) che usa
-`update_categories`. In attesa dell'ok dell'utente; le 4 righe assicurazione da 74 € di
-marzo–giugno 2026 restano spese (unico segno del premio di luglio 2026).
+**Rietichettatura accantonamenti**: applicata il 2026-11-30, 94 righe mensili registrate come
+spese → `Outcome = Risparmio` (legacy), nessuna cambiata nel frattempo. Copia locale delle
+categorie precedenti in `.tmp/setaside-applied-2026-11-30.json`. Restano spese le 4 righe
+assicurazione da 74 € di marzo–giugno 2026 (unico segno del premio di luglio 2026). Prova del
+ledger su novembre 2026 (sola lettura): trasferimenti in pari, nessuna anomalia.
 
 **Passi 5–9**: regole e TOML, `scripts/month_check.py`, `/budget` e `/report`, riga di stato dopo
 ogni salvataggio, buste virtuali.
