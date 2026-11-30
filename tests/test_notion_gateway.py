@@ -212,3 +212,222 @@ def test_archive_page_rejects_url_without_id(monkeypatch: MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="senza id"):
         gateway.archive_page("https://www.notion.so/qualcosa")
     assert client.pages.updates == []
+
+
+# ---------- query_transactions ----------
+
+TX_DB = "test"  # NOTION_DB_ID finto impostato in conftest
+
+
+def _rel(*ids: str) -> dict[str, Any]:
+    return {"type": "relation", "relation": [{"id": i} for i in ids], "has_more": False}
+
+
+def _tx_page(
+    page_id: str,
+    name: str,
+    amount: Any,
+    date: str | None,
+    account: tuple[str, ...] = (),
+    outcome: tuple[str, ...] = (),
+    income: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    return {
+        "id": page_id,
+        "url": f"https://notion.test/{page_id}",
+        "properties": {
+            "Name": {"type": "title", "title": [{"plain_text": name}]},
+            "Amount": {"type": "number", "number": amount},
+            "Date": {"type": "date", "date": None if date is None else {"start": date}},
+            "Account": _rel(*account),
+            "Outcome": _rel(*outcome),
+            "Income": _rel(*income),
+        },
+    }
+
+
+class FakeTxDatabases(FakeDatabases):
+    """Restituisce le pagine del DB transazioni a blocchi di 2 e registra i filtri ricevuti."""
+
+    def __init__(
+        self,
+        props: dict[str, Any],
+        pages: dict[str, list[dict[str, Any]]],
+        tx_pages: list[dict[str, Any]],
+    ) -> None:
+        super().__init__(props, pages)
+        self.tx_pages = tx_pages
+        self.tx_queries: list[dict[str, Any]] = []
+
+    def query(self, **kwargs: Any) -> dict[str, Any]:
+        if kwargs["database_id"] != TX_DB:
+            return super().query(**kwargs)
+        self.tx_queries.append(kwargs)
+        start = int(kwargs.get("start_cursor") or 0)
+        more = start + 2 < len(self.tx_pages)
+        return {
+            "results": self.tx_pages[start : start + 2],
+            "has_more": more,
+            "next_cursor": str(start + 2) if more else None,
+        }
+
+
+def _tx_gateway(
+    monkeypatch: MonkeyPatch, tx_pages: list[dict[str, Any]]
+) -> tuple[NotionGateway, FakeTxDatabases]:
+    gateway, client = _gateway(monkeypatch)
+    dbs = FakeTxDatabases(client.databases.props, client.databases.pages, tx_pages)
+    client.databases = dbs
+    return gateway, dbs
+
+
+def test_query_transactions_paginates_and_sends_inclusive_date_filter(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    pages = [
+        _tx_page(f"tx-{i}", f"spesa {i}", 10 + i, f"2026-11-0{i + 1}", account=("acc-hype",))
+        for i in range(5)
+    ]
+    gateway, dbs = _tx_gateway(monkeypatch, pages)
+
+    rows = gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+    assert [r.page_id for r in rows] == [f"tx-{i}" for i in range(5)]
+    assert len(dbs.tx_queries) == 3  # 2 + 2 + 1
+    assert "start_cursor" not in dbs.tx_queries[0]
+    assert [q.get("start_cursor") for q in dbs.tx_queries[1:]] == ["2", "4"]
+    assert dbs.tx_queries[0]["filter"] == {
+        "and": [
+            {"property": "Date", "date": {"on_or_after": "2026-11-01"}},
+            {"property": "Date", "date": {"on_or_before": "2026-11-30"}},
+        ]
+    }
+    assert dbs.tx_queries[0]["sorts"][0] == {"property": "Date", "direction": "ascending"}
+
+
+def test_query_transactions_include_undated_adds_is_empty_branch(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    gateway, dbs = _tx_gateway(monkeypatch, [])
+
+    rows = gateway.query_transactions(
+        dt.date(2026, 11, 1), dt.date(2026, 11, 30), include_undated=True
+    )
+
+    assert rows == []
+    flt = dbs.tx_queries[0]["filter"]
+    assert flt["or"][1] == {"property": "Date", "date": {"is_empty": True}}
+    assert "and" in flt["or"][0]
+
+
+def test_query_transactions_rejects_inverted_range(monkeypatch: MonkeyPatch) -> None:
+    gateway, dbs = _tx_gateway(monkeypatch, [])
+    with pytest.raises(ValueError, match="Intervallo non valido"):
+        gateway.query_transactions(dt.date(2026, 11, 30), dt.date(2026, 11, 1))
+    assert dbs.tx_queries == []
+
+
+def test_query_transactions_converts_amount_to_decimal_from_str(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    pages = [
+        _tx_page("tx-float", "caffe", 0.1 + 0.2, "2026-11-03"),
+        _tx_page("tx-int", "affitto", 500, "2026-11-04"),
+    ]
+    gateway, _ = _tx_gateway(monkeypatch, pages)
+
+    rows = gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+    assert rows[0].amount == Decimal(str(0.1 + 0.2))  # niente rumore binario di Decimal(float)
+    assert rows[0].amount != Decimal(0.1 + 0.2)
+    assert rows[1].amount == Decimal("500")
+
+
+def test_query_transactions_resolves_relations_and_keeps_unknown_ids(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    pages = [
+        _tx_page(
+            "tx-1",
+            "spesa supermercato",
+            27.9,
+            "2026-11-11",
+            account=("acc-hype-dup",),  # titolo duplicato: deve risolversi comunque
+            outcome=("out-needs", "out-super"),
+        ),
+        _tx_page(
+            "tx-2",
+            "stipendio",
+            1200,
+            "2026-11-27",
+            account=("acc-rev",),
+            income=("inc-salary", "inc-sparita"),
+        ),
+    ]
+    gateway, dbs = _tx_gateway(monkeypatch, pages)
+
+    first, second = gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+    assert first.name == "spesa supermercato"
+    assert first.accounts == ("Hype",)
+    assert first.outcome_categories == ("Needs", "Supermarket")
+    assert first.income_categories == ()
+    assert first.unresolved_relations == {}
+    assert first.url == "https://notion.test/tx-1"
+    assert second.accounts == ("Revolut",)
+    assert second.income_categories == ("Salary",)
+    assert second.unresolved_relations == {"Income": ("inc-sparita",)}
+
+    # Ogni DB relazionato viene letto una sola volta, non per riga.
+    related_reads = [q["database_id"] for q in dbs.queries]
+    assert sorted(set(related_reads)) == ["db-acc", "db-inc", "db-out"]
+    assert related_reads.count("db-inc") == 1
+
+
+def test_query_transactions_uses_taxonomy_cache_and_dashed_ids(monkeypatch: MonkeyPatch) -> None:
+    dashed = "0123abcd-0000-0000-0000-000000000001"
+    gateway, dbs = _tx_gateway(monkeypatch, [])
+    dbs.pages["db-acc"].append(_page(dashed, "Satispay"))
+    gateway.read_taxonomy()
+    reads_after_bootstrap = len(dbs.queries)
+    dbs.tx_pages.append(
+        _tx_page("tx-1", "bar", 2, "2026-11-05", account=(dashed.replace("-", "").upper(),))
+    )
+
+    rows = gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+    assert rows[0].accounts == ("Satispay",)
+    assert len(dbs.queries) == reads_after_bootstrap  # tassonomia gia in cache
+
+
+def test_query_transactions_surfaces_missing_fields(monkeypatch: MonkeyPatch) -> None:
+    pages = [
+        _tx_page("tx-noamount", "", None, "2026-11-02"),
+        _tx_page("tx-nodate", "rettifica", 40, None),
+    ]
+    gateway, _ = _tx_gateway(monkeypatch, pages)
+
+    rows = gateway.query_transactions(
+        dt.date(2026, 11, 1), dt.date(2026, 11, 30), include_undated=True
+    )
+
+    assert [r.page_id for r in rows] == ["tx-noamount", "tx-nodate"]
+    assert rows[0].amount is None
+    assert rows[0].name == ""
+    assert rows[0].accounts == ()
+    assert rows[1].date is None
+    assert rows[1].amount == Decimal("40")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2026-11-30", dt.date(2026, 11, 30)),
+        ("2026-11-30T23:30:00.000+01:00", dt.date(2026, 11, 30)),
+        # 23:30 UTC del 30/11 e gia il 1/12 a Roma (UTC+1 in inverno).
+        ("2026-11-30T23:30:00.000Z", dt.date(2026, 12, 1)),
+        ("2026-11-30T23:30:00", dt.date(2026, 11, 30)),
+    ],
+)
+def test_parse_notion_date_uses_europe_rome(raw: str, expected: dt.date) -> None:
+    assert NotionGateway._parse_notion_date(raw) == expected

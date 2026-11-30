@@ -1,14 +1,20 @@
 # app/notion_gateway.py
 from __future__ import annotations
 
+import datetime as dt
 import re
+from decimal import Decimal
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from notion_client import Client
 
-from .models import NotionTx
+from .models import NotionTx, StoredTx
 from .settings import settings
 from .taxonomy import Taxonomy
+
+LOCAL_TZ = ZoneInfo("Europe/Rome")
+RELATION_PROPS = ("Account", "Outcome", "Income")
 
 
 class NotionGateway:
@@ -17,6 +23,8 @@ class NotionGateway:
         self.db_id = settings.notion_db_id
         self._props = self._db_properties()  # cache
         self._title_id_cache: dict[str, dict[str, str]] = {}
+        # db relazionato -> {id pagina senza trattini -> titolo}; include anche i titoli duplicati.
+        self._id_title_cache: dict[str, dict[str, str]] = {}
 
     @staticmethod
     def _page_id_from_url(url: str) -> str:
@@ -25,6 +33,10 @@ class NotionGateway:
         if not match:
             raise ValueError(f"URL Notion senza id di pagina: {url}")
         return match.group(1)
+
+    @staticmethod
+    def _norm_id(page_id: str) -> str:
+        return page_id.replace("-", "").lower()
 
     @staticmethod
     def _page_url(page_id: str) -> str:
@@ -72,6 +84,7 @@ class NotionGateway:
         db_id = self._relation_db_id(prop_name)
         titles: list[str] = []
         title_ids: dict[str, str] = {}
+        id_titles: dict[str, str] = {}
         cursor: str | None = None
         while True:
             q = cast(
@@ -83,6 +96,7 @@ class NotionGateway:
                 if name:
                     titles.append(name)
                     title_ids.setdefault(name, cast(str, page["id"]))
+                    id_titles[self._norm_id(cast(str, page["id"]))] = name
             if q.get("has_more") and q.get("next_cursor"):
                 cursor = cast(str, q["next_cursor"])
                 continue
@@ -95,6 +109,7 @@ class NotionGateway:
                 seen.add(n)
                 out.append(n)
         self._title_id_cache[db_id] = {name: title_ids[name] for name in out}
+        self._id_title_cache[db_id] = id_titles
         return out
 
     def read_taxonomy(self) -> Taxonomy:
@@ -103,6 +118,122 @@ class NotionGateway:
         outcome = self._list_titles_from_relation("Outcome")
         income = self._list_titles_from_relation("Income")
         return Taxonomy(accounts=accounts, outcome_categories=outcome, income_categories=income)
+
+    # ---------- READ TRANSACTIONS (sola lettura) ----------
+
+    @staticmethod
+    def _parse_notion_date(raw: str) -> dt.date:
+        """Data Notion -> data locale Europe/Rome (le date con orario e fuso vengono convertite)."""
+        if len(raw) == 10:
+            return dt.date.fromisoformat(raw)
+        moment = dt.datetime.fromisoformat(raw)
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(LOCAL_TZ)
+        return moment.date()
+
+    def _relation_titles(self, prop_name: str, ids: list[str]) -> tuple[list[str], list[str]]:
+        """Risolve gli id di una relation nei titoli; ritorna (titoli, id non risolti)."""
+        if not ids:
+            return [], []
+        db_id = self._relation_db_id(prop_name)
+        if db_id not in self._id_title_cache:
+            self._list_titles_from_relation(prop_name)  # una sola lettura per DB
+        id_titles = self._id_title_cache.get(db_id, {})
+        titles: list[str] = []
+        unresolved: list[str] = []
+        for rid in ids:
+            title = id_titles.get(self._norm_id(rid))
+            if title is None:
+                unresolved.append(rid)
+            else:
+                titles.append(title)
+        return titles, unresolved
+
+    def _stored_tx_from_page(self, page: dict[str, Any]) -> StoredTx:
+        props = cast(dict[str, Any], page.get("properties", {}))
+
+        amount_raw = cast(dict[str, Any], props.get("Amount") or {}).get("number")
+        amount = (
+            Decimal(str(amount_raw))
+            if isinstance(amount_raw, int | float) and not isinstance(amount_raw, bool)
+            else None
+        )
+
+        date_obj = cast(
+            dict[str, Any] | None, cast(dict[str, Any], props.get("Date") or {}).get("date")
+        )
+        start = cast(str | None, (date_obj or {}).get("start"))
+        date = self._parse_notion_date(start) if start else None
+
+        resolved: dict[str, list[str]] = {}
+        unresolved: dict[str, tuple[str, ...]] = {}
+        for prop_name in RELATION_PROPS:
+            rel = cast(
+                list[dict[str, Any]],
+                cast(dict[str, Any], props.get(prop_name) or {}).get("relation") or [],
+            )
+            ids = [cast(str, r["id"]) for r in rel if r.get("id")]
+            titles, missing = self._relation_titles(prop_name, ids)
+            resolved[prop_name] = titles
+            if missing:
+                unresolved[prop_name] = tuple(missing)
+
+        url = page.get("url")
+        return StoredTx(
+            page_id=cast(str, page["id"]),
+            name=self._extract_title(page),
+            amount=amount,
+            date=date,
+            accounts=tuple(resolved["Account"]),
+            outcome_categories=tuple(resolved["Outcome"]),
+            income_categories=tuple(resolved["Income"]),
+            unresolved_relations=unresolved,
+            url=url if isinstance(url, str) else None,
+        )
+
+    def query_transactions(
+        self, start: dt.date, end: dt.date, *, include_undated: bool = False
+    ) -> list[StoredTx]:
+        """
+        Legge le transazioni con `Date` tra `start` ed `end` inclusi (date locali), paginando.
+
+        Sola lettura. Le righe senza `Amount` restano con ``amount=None``. Le righe senza `Date`
+        non rientrano nel filtro per data: con ``include_undated=True`` vengono aggiunte comunque
+        (con ``date=None``), per poterle segnalare.
+        """
+        if start > end:
+            raise ValueError(f"Intervallo non valido: {start} > {end}")
+        flt: dict[str, Any] = {
+            "and": [
+                {"property": "Date", "date": {"on_or_after": start.isoformat()}},
+                {"property": "Date", "date": {"on_or_before": end.isoformat()}},
+            ]
+        }
+        if include_undated:
+            flt = {"or": [flt, {"property": "Date", "date": {"is_empty": True}}]}
+
+        out: list[StoredTx] = []
+        cursor: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {
+                "database_id": self.db_id,
+                "filter": flt,
+                "sorts": [
+                    {"property": "Date", "direction": "ascending"},
+                    {"timestamp": "created_time", "direction": "ascending"},
+                ],
+                "page_size": 100,
+            }
+            if cursor:
+                kwargs["start_cursor"] = cursor
+            q = cast(dict[str, Any], self.client.databases.query(**kwargs))
+            for page in cast(list[dict[str, Any]], q.get("results", [])):
+                out.append(self._stored_tx_from_page(page))
+            if q.get("has_more") and q.get("next_cursor"):
+                cursor = cast(str, q["next_cursor"])
+                continue
+            break
+        return out
 
     # ---------- VERIFY (tipi base) ----------
 
