@@ -87,6 +87,11 @@ def _normalize(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def contains_word(text: str, word: str) -> bool:
+    """Vero se ``word`` compare in ``text`` come parola intera, ignorando maiuscole e spazi."""
+    return _contains_word(text, word)
+
+
 def _contains_word(text: str, word: str) -> bool:
     """Vero se ``word`` compare in ``text`` come parola intera, ignorando maiuscole e spazi."""
     normalized_word = _normalize(word)
