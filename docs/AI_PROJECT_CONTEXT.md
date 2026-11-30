@@ -74,6 +74,8 @@ Opzionali:
 - `RULE_PARSER_MODE`
 - `DEFAULT_ACCOUNT`: account per i messaggi che non ne indicano uno; validato contro Notion al
   bootstrap.
+- `TELEGRAM_ALLOWED_USER_IDS`: id utente Telegram (separati da virgola) che possono usare
+  `/budget` e `/report`, solo in chat privata; vuoto = comandi disattivati.
 
 Account e categorie non sono configurabili da `.env`: arrivano solo dalla tassonomia Notion.
 `export_llm_env()` propaga le chiavi LLM in `os.environ` per LiteLLM.

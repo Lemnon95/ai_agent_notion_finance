@@ -108,6 +108,7 @@ TIMEZONE=Europe/Rome
 ENVIRONMENT=local
 RULE_PARSER_MODE=conservative
 DEFAULT_ACCOUNT=Revolut
+TELEGRAM_ALLOWED_USER_IDS=123456789
 ```
 
 Required variables:
@@ -124,6 +125,8 @@ Optional variables:
 - `ENVIRONMENT`
 - `RULE_PARSER_MODE`: `conservative` by default, or `balanced`
 - `DEFAULT_ACCOUNT`: account used when a message names none; must exist in Notion
+- `TELEGRAM_ALLOWED_USER_IDS`: comma-separated Telegram user ids allowed to use `/budget` and
+  `/report` (private chat only); empty disables both commands, which then reply with the caller's id
 
 Do not commit `.env`.
 

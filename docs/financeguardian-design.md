@@ -479,7 +479,9 @@ in corso in [`CHECKPOINT.md`](CHECKPOINT.md))
    reale ignorato).
 6. `scripts/month_check.py --month YYYY-MM` + target `make`: stampa lo stato delle regole del mese,
    da confrontare a mano con l'analisi reale dell'utente. Legge Notion reale, non scrive.
-7. Comandi Telegram `/budget` e `/report [YYYY-MM]`.
+7. Comandi Telegram `/budget` e `/report [YYYY-MM]`. Decisioni del passo: sola lettura, solo chat
+   privata degli id in `TELEGRAM_ALLOWED_USER_IDS`, gateway Notion nuovo a ogni report, TOML
+   opzionale letto a ogni comando, testo semplice diviso entro 4096 unita UTF-16.
 8. Riga di stato delle regole toccate dopo ogni salvataggio.
 9. Buste virtuali (DB `Accantonamenti`, tipo `sinking`, risparmio libero al netto delle quote).
 

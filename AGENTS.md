@@ -44,6 +44,9 @@ Stack principale:
 - `app/taxonomy.py`: singleton mutabile con account/categorie lette da Notion.
 - `app/normalizer.py`: normalizzazione tollerante di account/categorie e regola XOR.
 - `app/ux.py`: formattazione della risposta Telegram.
+- `app/month_report_service.py`: lettura Notion + `MonthReport` del mese, condivisa da bot e
+  `scripts/month_check.py`; `app/budget_text.py`: testo di `/budget`, divisione dei messaggi,
+  mese di `/report`.
 - `app/model_lifecycle.py`: legge `shutdown_date` del modello OpenAI e prepara l'avviso.
 - `docs/notion-schema.md`: schema Notion, property dei DB categorie (`Budget`), categorie con
   significato per il motore (`Poker`, `Apparamento`, legacy `Risparmio`).
@@ -74,9 +77,14 @@ Stack principale:
 11. `TxnView` o il messaggio transfer restituiscono conferma Markdown a Telegram; se l'account
     viene da `DEFAULT_ACCOUNT` (`NotionTx.account_is_default`) la conferma lo segnala.
 
-Comandi Telegram: `/start` e `/annulla`. `/annulla` archivia (cestino Notion) l'ultima
-registrazione della chat tramite `FinanceService.undo_last()` e rimuove la sua chiave di
-idempotenza; la memoria dell'ultima registrazione e solo in RAM e si perde al riavvio.
+Comandi Telegram: `/start`, `/annulla`, `/budget`, `/report [AAAA-MM]`. `/annulla` archivia
+(cestino Notion) l'ultima registrazione della chat tramite `FinanceService.undo_last()` e rimuove la
+sua chiave di idempotenza; la memoria dell'ultima registrazione e solo in RAM e si perde al riavvio.
+`/budget` (stato compatto del mese corrente) e `/report` (report completo) sono in sola lettura:
+rispondono solo in chat privata agli id in `TELEGRAM_ALLOWED_USER_IDS`, leggono il TOML delle
+regole a ogni comando (opzionale: senza, rispondono che manca) e aprono un `NotionGateway` nuovo in
+`asyncio.to_thread` tramite `app/month_report_service.py` (`load_month_report`, condiviso con
+`scripts/month_check.py`); testo semplice diviso da `app/budget_text.py` entro i 4096 caratteri.
 
 All'avvio `build_application()` chiama `FinanceService.check_model_shutdown()`: se OpenAI ha
 annunciato lo spegnimento di `LLM_MODEL` entro 60 giorni, il bot lo scrive una volta per chat.
@@ -129,6 +137,8 @@ Variabili opzionali:
 - `ENVIRONMENT` default: `local`
 - `RULE_PARSER_MODE` default: `conservative`; usare `balanced` per fidarsi di piu del parser
   regolistico.
+- `TELEGRAM_ALLOWED_USER_IDS`: id utente Telegram separati da virgola che possono usare `/budget`
+  e `/report` (solo chat privata); vuoto = comandi disattivati, la risposta mostra l'id di chi scrive.
 - `DEFAULT_ACCOUNT`: account usato quando il messaggio non ne indica uno (l'LLM restituisce
   `null`). Deve esistere tra gli account Notion, altrimenti il bootstrap fallisce. Se assente, il
   bot chiede di specificare l'account.

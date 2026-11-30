@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passi 1–6 in `main`; passi 7–9 affidati a sotto-orchestratori)
+**Ultimo aggiornamento:** 2026-11-30 (passi 1–6 in `main`; passo 7 sul branch `feat/step7-telegram-commands`; passi 8–9 affidati a sotto-orchestratori)
 
 ## Dove Siamo
 
@@ -111,8 +111,36 @@ P1 chiusi dall'orchestratore (relation troncata → errore; una sola lettura per
 Punti aperti minori: abbinamento dei trasferimenti tra mesi adiacenti con piu coppie uguali ai
 bordi; un errore di validazione del TOML puo ripetere il valore respinto su stderr.
 
-**Passi 7–9**: `/budget` e `/report`, riga di stato dopo ogni salvataggio, buste virtuali. Affidati
-in sequenza a sotto-orchestratori (regole comuni in `.tmp/suborchestrator-common.md`, locale).
+**Passo 7 – Comandi `/budget` e `/report [AAAA-MM]`**: fatto sul branch
+`feat/step7-telegram-commands` (non ancora in `main`).
+
+- `app/month_report_service.py` (`load_month_report`): unica lettura Notion + `MonthReport`,
+  usata da `scripts/month_check.py` e dal bot (stesse letture, `UNKNOWN` su qualunque errore, solo
+  il tipo dell'eccezione nei log). `month_check` su novembre 2026: JSON identico byte per byte a
+  prima del passo.
+- `app/budget_text.py`: testo compatto di `/budget` (mese e giorno, una riga per regola, risparmio
+  libero, numero di anomalie), divisione dei messaggi in unita UTF-16 (max 5 messaggi, nota
+  esplicita di troncamento), parsing del mese di `/report` (anni 2000–2100).
+- Handler in `app/telegram_bot.py`: testo semplice, TOML letto a ogni comando (opzionale: senza,
+  i comandi dicono che manca e la registrazione funziona), gateway Notion **nuovo a ogni report**
+  (risolve le categorie create dopo l'avvio), lettura + rendering in `asyncio.to_thread`,
+  `block=False` (un report lento non trattiene le spese in coda), invii protetti.
+- **Accesso**: i due comandi rispondono solo in chat privata agli id in
+  `TELEGRAM_ALLOWED_USER_IDS` (`.env`, separati da virgola); lista vuota = comandi disattivati,
+  la risposta mostra l'id di chi scrive. Registrazione spese e `/annulla` restano aperti come prima.
+- Correzioni collaterali dalla review: log di `httpx`/`httpcore` a WARNING (gli URL della Bot API
+  contengono il token) con `configure_logging()`; un TOML illeggibile non blocca piu l'avvio (hint
+  di poker vuoti, log col solo tipo); `month_check` rifiuta anni fuori 2000–2100.
+- Worker DeepSeek: 1 run, 27 passi, circa 0,023 $. Review Codex: 7 P1 + 3 P2, corretti
+  dall'orchestratore tranne i valori del TOML su stderr del CLI (punto aperto del passo 6);
+  ricontrollo: 1 P1 (`block=False`) e 2 P2 corretti.
+- Punti aperti: il client HTTP del gateway del report non viene chiuso esplicitamente (lo chiude il
+  garbage collector); registrazione spese senza controllo dell'utente (preesistente).
+- **Per l'utente**: aggiungere `TELEGRAM_ALLOWED_USER_IDS=<proprio id>` al `.env` (l'id lo mostra
+  `/budget` stesso finche la lista e vuota) e **riavviare il bot**.
+
+**Passi 8–9**: riga di stato dopo ogni salvataggio, buste virtuali. Affidati in sequenza a
+sotto-orchestratori (regole comuni in `.tmp/suborchestrator-common.md`, locale).
 
 ## File Locale Privato
 
@@ -125,6 +153,7 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 
 ## In Attesa Dall'Utente
 
+- Passo 7: `TELEGRAM_ALLOWED_USER_IDS` nel `.env` e riavvio del bot (dopo il merge).
 - Riavviare il bot, se acceso, per caricare il passo 2.
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
 - DB `Accantonamenti`: create `Tagliando`, `Bollo Picanto`, `Assicurazione auto` (quota
