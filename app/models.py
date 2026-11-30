@@ -206,3 +206,4 @@ class StoredTx:
     income_categories: tuple[str, ...] = ()
     unresolved_relations: dict[str, tuple[str, ...]] = field(default_factory=dict)
     url: str | None = None
+    last_edited_time: str | None = None

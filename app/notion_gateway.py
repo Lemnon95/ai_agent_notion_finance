@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -15,6 +16,10 @@ from .taxonomy import Taxonomy
 
 LOCAL_TZ = ZoneInfo("Europe/Rome")
 RELATION_PROPS = ("Account", "Outcome", "Income")
+
+
+class StalePageError(RuntimeError):
+    """La pagina e cambiata, archiviata o nel cestino dopo l'anteprima: nessun aggiornamento."""
 
 
 class NotionGateway:
@@ -179,6 +184,7 @@ class NotionGateway:
                 unresolved[prop_name] = tuple(missing)
 
         url = page.get("url")
+        last_edited = page.get("last_edited_time")
         return StoredTx(
             page_id=cast(str, page["id"]),
             name=self._extract_title(page),
@@ -189,6 +195,7 @@ class NotionGateway:
             income_categories=tuple(resolved["Income"]),
             unresolved_relations=unresolved,
             url=url if isinstance(url, str) else None,
+            last_edited_time=last_edited if isinstance(last_edited, str) else None,
         )
 
     def query_transactions(
@@ -344,6 +351,50 @@ class NotionGateway:
         )
         url = page.get("url")
         return url if isinstance(url, str) else self._page_url(str(page["id"]))
+
+    def update_categories(
+        self,
+        page_id: str,
+        *,
+        outcome: Sequence[str] | None,
+        income: Sequence[str] | None,
+        expected_last_edited_time: str,
+    ) -> None:
+        """
+        Sostituisce le categorie `Outcome` o `Income` di una pagina esistente.
+
+        Esattamente uno fra `outcome` e `income` deve essere non vuoto (regola XOR); il lato
+        vuoto viene impostato a `[]`, cosi le vecchie categorie vengono rimosse. Prima di
+        scrivere controlla che la pagina non sia archiviata o nel cestino e che il suo
+        `last_edited_time` coincida con `expected_last_edited_time`, cioe con l'anteprima
+        approvata; altrimenti solleva `StalePageError` senza modificare nulla.
+        """
+        has_outcome = bool(outcome)
+        has_income = bool(income)
+        if has_outcome == has_income:
+            raise ValueError("XOR: esattamente una fra 'outcome' e 'income' deve essere non vuota")
+
+        outcome_ids = (
+            self._resolve_relation_ids("Outcome", list(outcome) if outcome else None) or []
+        )
+        income_ids = self._resolve_relation_ids("Income", list(income) if income else None) or []
+
+        current = cast(dict[str, Any], self.client.pages.retrieve(page_id=page_id))
+        if current.get("archived") or current.get("in_trash"):
+            raise StalePageError(f"La pagina {page_id} e archiviata o nel cestino")
+        if current.get("last_edited_time") != expected_last_edited_time:
+            raise StalePageError(
+                f"La pagina {page_id} e cambiata dopo l'anteprima "
+                f"({current.get('last_edited_time')!r} != {expected_last_edited_time!r})"
+            )
+
+        self.client.pages.update(
+            page_id=page_id,
+            properties={
+                "Outcome": {"relation": outcome_ids},
+                "Income": {"relation": income_ids},
+            },
+        )
 
     def archive_page(self, url: str) -> None:
         """Sposta nel cestino di Notion la pagina indicata (recuperabile da Notion)."""
