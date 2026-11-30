@@ -31,7 +31,7 @@ SHELL := /usr/bin/env bash
 
 # Segnaliamo a make che questi target non producono file con lo stesso nome
 .PHONY: help venv install lock run clean format lint type test check \
-        schema-verify taxonomy-dump review-labels review-labels-apply \
+        schema-verify taxonomy-dump review-labels review-labels-apply month-check \
         smoke-llm smoke-llm-batch bot-env bot
 
 # -------------------------------------------------------------------
@@ -117,6 +117,9 @@ review-labels: ## Scrive l'anteprima CSV delle righe storiche da rivedere (legge
 
 review-labels-apply: ## Applica le righe approvate nel CSV (CONFIRM=1 per scrivere davvero su Notion)
 	$(ACTIVATE) PYTHONPATH=$(CURDIR) $(PYTHON) scripts/review_labels.py apply $(if $(filter 1,$(CONFIRM)),--confirm,)
+
+month-check: ## Report del mese da Notion (sola lettura); MONTH=YYYY-MM opzionale
+	$(ACTIVATE) PYTHONPATH=$(CURDIR) $(PYTHON) scripts/month_check.py $(if $(MONTH),--month $(MONTH),)
 
 smoke-llm: ## Estrae e valida una transazione con LLM reale (legge Notion, non scrive pagine)
 	$(ACTIVATE) PYTHONPATH=$(CURDIR) $(PYTHON) scripts/smoke_llm.py

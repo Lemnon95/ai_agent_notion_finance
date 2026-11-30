@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""
+Stato del mese secondo FinanceGuardian (sola lettura).
+
+Legge Notion reale, costruisce il ``MonthReport`` con lo stesso motore puro usato dal bot e ne
+stampa il testo (o il JSON con ``--json``). Non scrive nulla su Notion: serve a confrontare a mano
+il report con l'analisi reale dell'utente. Se Notion non risponde il report e ``UNKNOWN``, mai OK.
+"""
+from __future__ import annotations
+
+import argparse
+import calendar
+import datetime as dt
+import json
+import sys
+from decimal import Decimal
+
+from app.analysis.records import StoredTx
+from app.analysis.report import MonthReport, build_month_report
+from app.analysis.rules import Rule, category_budget_rules
+from app.finance_rules import FinanceRules, load_finance_rules
+from app.notion_gateway import NotionGateway
+from app.report_text import render_month_report
+
+_MONTH_FORMAT = "%Y-%m"
+
+
+def _parse_month(value: str) -> tuple[int, int]:
+    """Legge ``YYYY-MM`` e restituisce anno e mese."""
+    try:
+        parsed = dt.datetime.strptime(value, _MONTH_FORMAT)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"mese non valido: {value!r} (atteso YYYY-MM)") from exc
+    return parsed.year, parsed.month
+
+
+def _parse_date(value: str) -> dt.date:
+    """Legge una data ISO ``YYYY-MM-DD``."""
+    try:
+        return dt.date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"data non valida: {value!r} (attesa YYYY-MM-DD)") from exc
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Stato del mese da Notion (sola lettura, non scrive)."
+    )
+    parser.add_argument(
+        "--month",
+        type=_parse_month,
+        default=None,
+        metavar="YYYY-MM",
+        help="Mese da analizzare (default: mese corrente).",
+    )
+    parser.add_argument(
+        "--today",
+        type=_parse_date,
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="Data di riferimento per gli stati (default: oggi).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Stampa il report come JSON invece che come testo.",
+    )
+    return parser
+
+
+def _month_bounds(year: int, month: int) -> tuple[dt.date, dt.date]:
+    start = dt.date(year, month, 1)
+    end = dt.date(year, month, calendar.monthrange(year, month)[1])
+    return start, end
+
+
+def _rules_from_budgets(budgets: dict[str, Decimal], cfg: FinanceRules) -> tuple[Rule, ...]:
+    return category_budget_rules(
+        budgets,
+        ignore=cfg.ignore_budget_categories,
+        legacy=cfg.ledger.legacy_categories,
+    )
+
+
+def _load_lines(
+    start: dt.date, end: dt.date
+) -> tuple[dict[str, Decimal], list[StoredTx], list[StoredTx], int]:
+    """Legge da Notion le righe del mese, quelle da inizio anno e il conteggio senza data."""
+    gateway = NotionGateway()
+    budgets = gateway.read_category_budgets()
+    rows = gateway.query_transactions(start, end)
+    ytd_rows = gateway.query_transactions(dt.date(start.year, 1, 1), end)
+    undated_rows = gateway.query_transactions(
+        dt.date(1900, 1, 1), dt.date(1900, 1, 1), include_undated=True
+    )
+    undated_count = sum(1 for row in undated_rows if row.date is None)
+    return budgets, rows, ytd_rows, undated_count
+
+
+def _build(
+    *,
+    year: int,
+    month: int,
+    rows: list[StoredTx] | None,
+    ytd_rows: list[StoredTx] | None,
+    undated_count: int | None,
+    rules: tuple[Rule, ...],
+    cfg: FinanceRules,
+    today: dt.date,
+) -> MonthReport:
+    return build_month_report(
+        year=year,
+        month=month,
+        rows=rows,
+        ytd_rows=ytd_rows,
+        undated_count=undated_count,
+        ledger_config=cfg.ledger,
+        rules=rules,
+        tags=cfg.tags,
+        exclusions=cfg.budget_exclusions,
+        poker_hints=cfg.poker_hints,
+        review_exclude=cfg.review_exclude,
+        ignore_categories=cfg.ignore_budget_categories,
+        today=today,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    today: dt.date = args.today or dt.date.today()
+    if args.month is None:
+        year, month = today.year, today.month
+    else:
+        year, month = args.month
+    start, end = _month_bounds(year, month)
+
+    try:
+        cfg = load_finance_rules()
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Configurazione delle regole non valida: {exc}", file=sys.stderr)
+        return 1
+
+    rows = None
+    ytd_rows = None
+    undated_count = None
+    rules: tuple[Rule, ...] = cfg.rules
+    try:
+        budgets, rows, ytd_rows, undated_count = _load_lines(start, end)
+        rules = _rules_from_budgets(budgets, cfg) + cfg.rules
+    except Exception as exc:  # noqa: BLE001 - il messaggio potrebbe contenere dati: solo il tipo
+        print(f"Notion non raggiungibile: {type(exc).__name__}", file=sys.stderr)
+        rows = None
+        ytd_rows = None
+        undated_count = None
+        rules = cfg.rules
+
+    report = _build(
+        year=year,
+        month=month,
+        rows=rows,
+        ytd_rows=ytd_rows,
+        undated_count=undated_count,
+        rules=rules,
+        cfg=cfg,
+        today=today,
+    )
+
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(render_month_report(report), end="")
+
+    return 0 if report.status == "OK" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

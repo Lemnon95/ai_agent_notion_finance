@@ -1,0 +1,144 @@
+# app/report_text.py
+"""
+Testo semplice del report mensile, in italiano.
+
+Trasforma un ``MonthReport`` gia costruito in un testo leggibile da terminale o da Telegram: nessun
+Markdown, nessun I/O e nessuna chiamata a Notion o LLM. Gli importi passano da ``fmt_amount_eur``
+e le date da ``fmt_date``; i conteggi restano interi senza euro.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+
+from .analysis.report import MonthReport
+from .analysis.rules import RuleResult
+from .ux import fmt_amount_eur, fmt_date
+
+STATE_ICONS = {
+    "OK": "✅",
+    "WARNING": "⚠️",
+    "LIMIT_REACHED": "🟡",
+    "VIOLATED": "❌",
+    "PENDING": "⏳",
+    "UNKNOWN": "❔",
+    "DISABLED": "⏸️",
+}
+
+STATE_WORDS = {
+    "OK": "ok",
+    "WARNING": "attenzione",
+    "LIMIT_REACHED": "limite raggiunto",
+    "VIOLATED": "superato",
+    "PENDING": "in attesa, periodo in corso",
+    "UNKNOWN": "sconosciuto",
+    "DISABLED": "disattivata",
+}
+
+CODE_LABELS = {
+    "missing_amount": "importo mancante",
+    "invalid_amount": "importo non valido",
+    "xor_violation": "entrata e uscita insieme",
+    "no_category": "senza categoria",
+    "no_account": "senza conto",
+    "unresolved_relations": "relation non risolte",
+    "missing_date": "senza data",
+    "one_leg_transfer": "trasferimento senza contropartita",
+    "probable_unlabeled_poker": "probabile poker non etichettato",
+}
+
+
+def _money(value: Decimal | None) -> str:
+    """Importo in formato italiano; il valore assente diventa un trattino."""
+    return "—" if value is None else fmt_amount_eur(value)
+
+
+def _count(value: Decimal | None) -> str:
+    """Conteggio intero senza euro; il valore assente diventa un trattino."""
+    return "—" if value is None else str(int(value))
+
+
+def _rule_line(result: RuleResult) -> str:
+    """Una regola con icona, nome, valore / limite e stato in parole."""
+    icon = STATE_ICONS.get(result.state, "❔")
+    state_word = STATE_WORDS.get(result.state, result.state.casefold())
+    if result.type == "count_limit":
+        detail = f"{_count(result.value)} / {_count(result.limit)}"
+    elif result.type == "minimum_savings":
+        detail = f"{_money(result.value)} / almeno {fmt_amount_eur(result.limit)}"
+    else:
+        detail = f"{_money(result.value)} / {fmt_amount_eur(result.limit)}"
+    return f"{icon} {result.name}: {detail} — {state_word}"
+
+
+def _header(report: MonthReport) -> list[str]:
+    return [
+        f"Report del mese {report.month}",
+        f"Aggiornato al {fmt_date(report.today)}",
+    ]
+
+
+def _unknown_lines(report: MonthReport) -> list[str]:
+    """Notion non raggiungibile: stato sconosciuto e sole regole in stato sconosciuto."""
+    lines = _header(report)
+    lines.extend(
+        [
+            "",
+            "Notion non è raggiungibile: lo stato del mese è sconosciuto.",
+            "Regole:",
+        ]
+    )
+    if report.rules:
+        lines.extend(_rule_line(result) for result in report.rules)
+    else:
+        lines.append("(nessuna regola)")
+    return lines
+
+
+def _ok_lines(report: MonthReport) -> list[str]:
+    lines = _header(report)
+    lines.extend(
+        [
+            "",
+            f"Entrate effettive: {_money(report.effective_income)}",
+            f"Spese effettive: {_money(report.effective_expense)}",
+            f"Risparmio libero: {_money(report.free_savings)}",
+            f"Rettifiche (uscite): {_money(report.adjustments_out)}",
+            f"Rettifiche (entrate): {_money(report.adjustments_in)}",
+            f"Poker (uscite): {_money(report.poker_out)}",
+            f"Poker (entrate): {_money(report.poker_in)}",
+            "",
+            "Regole:",
+        ]
+    )
+    if report.rules:
+        lines.extend(_rule_line(result) for result in report.rules)
+    else:
+        lines.append("(nessuna regola)")
+
+    lines.extend(["", "Spese per categoria:"])
+    if report.expense_by_category:
+        lines.extend(
+            f"{category}: {fmt_amount_eur(amount)}"
+            for category, amount in report.expense_by_category
+        )
+    else:
+        lines.append("(nessuna spesa)")
+
+    lines.extend(["", f"Anomalie ({len(report.anomalies)}):"])
+    for anomaly in report.anomalies:
+        date_text = "senza data" if anomaly.date is None else fmt_date(anomaly.date)
+        codes_text = ", ".join(CODE_LABELS.get(code, code) for code in anomaly.codes)
+        lines.append(f"{date_text} — {anomaly.name} — {codes_text}")
+
+    if report.undated_count:
+        lines.extend(["", f"{report.undated_count} righe senza data (non attribuite al mese)"])
+    return lines
+
+
+def render_month_report(report: MonthReport) -> str:
+    """Testo semplice del report: mese, aggiornamento, conti, regole, categorie e anomalie."""
+    if report.status == "UNKNOWN":
+        lines = _unknown_lines(report)
+    else:
+        lines = _ok_lines(report)
+    return "\n".join(lines) + "\n"
