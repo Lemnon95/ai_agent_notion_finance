@@ -205,3 +205,9 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Worktree temporanei degli agenti Claude Code
+.claude/worktrees/
+
+# Contesto finanziario personale, solo locale
+docs/private/
