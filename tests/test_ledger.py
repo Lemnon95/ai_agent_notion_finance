@@ -369,3 +369,20 @@ def test_duplicate_page_ids_are_refused() -> None:
 
     with pytest.raises(ValueError, match="same"):
         build_ledger([row, row], CONFIG)
+
+
+def test_absurd_amounts_are_invalid_and_cannot_break_the_totals() -> None:
+    rows = [tx("1E+98", outcome=("Wants",), page_id="huge"), tx("0.04", outcome=("Poker",))]
+    ledger = build_ledger(rows, CONFIG)
+
+    assert "invalid_amount" in {e.tx.page_id: e for e in ledger.entries}["huge"].anomalies
+    assert ledger.totals().gross_out == Decimal("0.04")
+
+
+def test_totals_ignore_a_global_inexact_trap() -> None:
+    import decimal
+
+    rows = [tx("10.005", outcome=("Wants",))]
+    with decimal.localcontext() as ctx:
+        ctx.traps[decimal.Inexact] = True
+        assert build_ledger(rows, CONFIG).totals().gross_out == Decimal("10.01")

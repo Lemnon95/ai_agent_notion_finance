@@ -13,7 +13,15 @@ import datetime as dt
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
+from decimal import (
+    ROUND_HALF_UP,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 from types import MappingProxyType
 from typing import Literal
 
@@ -44,12 +52,18 @@ TX_TYPES: tuple[TxType, ...] = (
 Direction = Literal["out", "in"]
 CENT = Decimal("0.01")
 # Contesto locale: i totali non dipendono dalla precisione impostata da chi chiama.
-_CONTEXT = Context(prec=100, rounding=ROUND_HALF_UP)
+# Trap espliciti (niente Inexact): non eredita la configurazione globale di decimal.
+_CONTEXT = Context(
+    prec=100, rounding=ROUND_HALF_UP, traps=[InvalidOperation, DivisionByZero, Overflow]
+)
+# Oltre questo tetto l'importo e assurdo per un bilancio personale: riga invalida. Garantisce che
+# le somme stiano sempre nella precisione del contesto.
+MAX_AMOUNT = Decimal("1E+30")
 
 
 def valid_amount(amount: Decimal | None) -> bool:
-    """Importo utilizzabile: presente, finito e maggiore di zero."""
-    return amount is not None and amount.is_finite() and amount > 0
+    """Importo utilizzabile: presente, finito, maggiore di zero e sotto ``MAX_AMOUNT``."""
+    return amount is not None and amount.is_finite() and 0 < amount < MAX_AMOUNT
 
 
 def _cents(amount: Decimal) -> Decimal:
