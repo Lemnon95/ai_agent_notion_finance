@@ -9,19 +9,15 @@ il report con l'analisi reale dell'utente. Se Notion non risponde il report e ``
 from __future__ import annotations
 
 import argparse
-import calendar
 import datetime as dt
 import json
 import sys
-from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
-from app.analysis.records import StoredTx
-from app.analysis.report import MonthReport, build_month_report
-from app.analysis.rules import Rule, category_budget_rules
-from app.finance_rules import DEFAULT_RULES_PATH, FinanceRules, load_finance_rules
+from app.finance_rules import DEFAULT_RULES_PATH, load_finance_rules
+from app.month_report_service import ReportGateway, load_month_report
 from app.report_text import render_month_report
 
 _MONTH_FORMAT = "%Y-%m"
@@ -71,73 +67,22 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _month_bounds(year: int, month: int) -> tuple[dt.date, dt.date]:
-    start = dt.date(year, month, 1)
-    end = dt.date(year, month, calendar.monthrange(year, month)[1])
-    return start, end
-
-
-def _rules_from_budgets(budgets: dict[str, Decimal], cfg: FinanceRules) -> tuple[Rule, ...]:
-    return category_budget_rules(
-        budgets,
-        ignore=cfg.ignore_budget_categories,
-        legacy=cfg.ledger.legacy_categories,
-    )
-
-
-def _load_lines(
-    start: dt.date, end: dt.date
-) -> tuple[dict[str, Decimal], list[StoredTx], list[StoredTx], int]:
-    """
-    Legge da Notion le righe del mese, quelle da inizio anno e il conteggio senza data.
-
-    Le righe del mese vengono lette con un giorno di margine ai bordi, cosi un trasferimento a
-    cavallo del mese trova la sua contropartita; il report conta solo le righe del mese. L'import
-    del gateway (che carica ``.env``) sta qui dentro, nel ``try`` del chiamante.
-    """
+def _open_gateway() -> ReportGateway:
+    """Apre il gateway Notion reale (l'import carica ``.env``), solo quando serve."""
     from app.notion_gateway import NotionGateway
 
-    gateway = NotionGateway()
-    budgets = gateway.read_category_budgets()
-    # Una sola lettura per mese e anno, cosi i due insiemi sono coerenti fra loro.
-    first = min(dt.date(start.year, 1, 1), start - dt.timedelta(days=1))
-    all_rows = gateway.query_transactions(first, end + dt.timedelta(days=1))
-    margin_start = start - dt.timedelta(days=1)
-    rows = [r for r in all_rows if r.date is not None and margin_start <= r.date]
-    ytd_rows = [r for r in all_rows if r.date is not None and r.date.year == start.year]
-    undated_rows = gateway.query_transactions(
-        dt.date(1900, 1, 1), dt.date(1900, 1, 1), include_undated=True
-    )
-    undated_count = sum(1 for row in undated_rows if row.date is None)
-    return budgets, rows, ytd_rows, undated_count
+    return NotionGateway()
 
 
-def _build(
-    *,
-    year: int,
-    month: int,
-    rows: list[StoredTx] | None,
-    ytd_rows: list[StoredTx] | None,
-    undated_count: int | None,
-    rules: tuple[Rule, ...],
-    cfg: FinanceRules,
-    today: dt.date,
-) -> MonthReport:
-    return build_month_report(
-        year=year,
-        month=month,
-        rows=rows,
-        ytd_rows=ytd_rows,
-        undated_count=undated_count,
-        ledger_config=cfg.ledger,
-        rules=rules,
-        tags=cfg.tags,
-        exclusions=cfg.budget_exclusions,
-        poker_hints=cfg.poker_hints,
-        review_exclude=cfg.review_exclude,
-        ignore_categories=cfg.ignore_budget_categories,
-        today=today,
-    )
+def _print_read_error(exc: Exception) -> None:
+    """Scrive su stderr l'errore di lettura senza percorsi, valori o messaggi sensibili."""
+    if isinstance(exc, ValidationError):
+        # Solo i nomi dei campi: il messaggio Pydantic potrebbe contenere valori di .env.
+        print("Configurazione .env non valida:", file=sys.stderr)
+        for error in exc.errors():
+            print(" - " + ".".join(str(part) for part in error["loc"]), file=sys.stderr)
+    else:
+        print(f"Notion non raggiungibile: {type(exc).__name__}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -148,7 +93,6 @@ def main(argv: list[str] | None = None) -> int:
         year, month = today.year, today.month
     else:
         year, month = args.month
-    start, end = _month_bounds(year, month)
 
     try:
         cfg = load_finance_rules()
@@ -158,38 +102,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Configurazione delle regole non valida: {message}", file=sys.stderr)
         return 1
 
-    rows: list[StoredTx] | None = None
-    ytd_rows: list[StoredTx] | None = None
-    undated_count: int | None = None
-    rules: tuple[Rule, ...] = cfg.rules
-    try:
-        budgets, rows, ytd_rows, undated_count = _load_lines(start, end)
-        rules = _rules_from_budgets(budgets, cfg) + cfg.rules
-    except ValidationError as exc:
-        # Solo i nomi dei campi: il messaggio Pydantic potrebbe contenere valori di .env.
-        print("Configurazione .env non valida:", file=sys.stderr)
-        for error in exc.errors():
-            print(" - " + ".".join(str(part) for part in error["loc"]), file=sys.stderr)
-        rows = None
-        ytd_rows = None
-        undated_count = None
-        rules = cfg.rules
-    except Exception as exc:  # noqa: BLE001 - il messaggio potrebbe contenere dati: solo il tipo
-        print(f"Notion non raggiungibile: {type(exc).__name__}", file=sys.stderr)
-        rows = None
-        ytd_rows = None
-        undated_count = None
-        rules = cfg.rules
-
-    report = _build(
-        year=year,
-        month=month,
-        rows=rows,
-        ytd_rows=ytd_rows,
-        undated_count=undated_count,
-        rules=rules,
-        cfg=cfg,
-        today=today,
+    report = load_month_report(
+        _open_gateway, cfg, year=year, month=month, today=today, on_error=_print_read_error
     )
 
     if args.json:

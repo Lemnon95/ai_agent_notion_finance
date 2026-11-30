@@ -1,8 +1,11 @@
 # app/telegram_bot.py
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import logging
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from telegram import BotCommand, Update
 from telegram.constants import ParseMode
@@ -14,7 +17,17 @@ from telegram.ext import (
     filters,
 )
 
+from .analysis.report import MonthReport
+from .budget_text import (
+    REPORT_USAGE_TEXT,
+    parse_report_month,
+    render_budget_status,
+    split_message,
+)
+from .finance_rules import load_finance_rules
 from .finance_service import FinanceService, ProcessResult, SavedTransaction
+from .month_report_service import ReportGateway, load_month_report
+from .report_text import render_month_report
 from .settings import settings
 from .taxonomy import taxonomy
 from .ux import TxnView, emoji_for_account, emoji_for_category, escape_md, fmt_amount_eur, fmt_date
@@ -26,13 +39,28 @@ HELP_TEXT = (
     "• 'ho comprato un caffè 1,20€ con Hype ieri'\n"
     "• 'abbonamento metro 42€ con Revolut oggi'\n"
     "Io estraggo importo, data, account e salvo su Notion.\n"
-    "Se ho registrato male, /annulla sposta l'ultima registrazione nel cestino di Notion."
+    "Se ho registrato male, /annulla sposta l'ultima registrazione nel cestino di Notion.\n"
+    "Con /budget vedi lo stato del mese; con /report (es. /report 2026-11) il report completo."
 )
 
 BOT_COMMANDS = [
     BotCommand("start", "Come usare il bot"),
     BotCommand("annulla", "Annulla l'ultima registrazione"),
+    BotCommand("budget", "Stato del budget del mese"),
+    BotCommand("report", "Report del mese (es. /report 2026-11)"),
 ]
+
+RULES_MISSING_TEXT = (
+    "ℹ️ Configurazione delle regole mancante: copia config/finance_rules.example.toml in "
+    "config/finance_rules.toml e adattalo. La registrazione delle spese funziona comunque."
+)
+
+RULES_INVALID_TEXT = (
+    "⚠️ La configurazione delle regole (config/finance_rules.toml) non è valida: controlla il "
+    "file. La registrazione delle spese funziona comunque."
+)
+
+REPORT_ERROR_TEXT = "❔ Non sono riuscito a calcolare lo stato del mese: riprova più tardi."
 
 
 # --- HANDLERS ---
@@ -62,6 +90,77 @@ async def cmd_annulla(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await msg.reply_text("ℹ️ Non c'è nessuna registrazione recente da annullare.")
         return
     await msg.reply_text(_format_undo_message(undone), parse_mode=ParseMode.MARKDOWN)
+
+
+def _today_rome() -> dt.date:
+    """Data di oggi nel fuso ``Europe/Rome``."""
+    return dt.datetime.now(ZoneInfo("Europe/Rome")).date()
+
+
+def _month_report_or_message(
+    gateway: ReportGateway, year: int, month: int, today: dt.date
+) -> MonthReport | str:
+    """
+    Prepara il report del mese oppure il messaggio d'errore da mandare all'utente.
+
+    La configurazione delle regole si legge qui, solo quando il comando la richiede; se manca o e
+    invalida si restituisce un messaggio chiaro senza toccare Notion. Le letture usano il gateway
+    passato e registrano solo il nome del tipo in caso di errore.
+    """
+    try:
+        cfg = load_finance_rules()
+    except FileNotFoundError:
+        return RULES_MISSING_TEXT
+    except Exception:
+        return RULES_INVALID_TEXT
+
+    def on_error(exc: Exception) -> None:
+        log.warning("Lettura del report mensile fallita: %s", type(exc).__name__)
+
+    return load_month_report(
+        lambda: gateway, cfg, year=year, month=month, today=today, on_error=on_error
+    )
+
+
+async def cmd_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    if not msg:
+        return
+    today = _today_rome()
+    service = cast(FinanceService, context.application.bot_data["finance_service"])
+    try:
+        result = await asyncio.to_thread(
+            _month_report_or_message, service.gateway, today.year, today.month, today
+        )
+        text = result if isinstance(result, str) else render_budget_status(result)
+        for part in split_message(text):
+            await msg.reply_text(part)
+    except Exception as e:
+        log.warning("Errore durante /budget: %s", type(e).__name__)
+        await msg.reply_text(REPORT_ERROR_TEXT)
+
+
+async def cmd_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    if not msg:
+        return
+    today = _today_rome()
+    parsed = parse_report_month(context.args or [], today)
+    if parsed is None:
+        await msg.reply_text(REPORT_USAGE_TEXT)
+        return
+    year, month = parsed
+    service = cast(FinanceService, context.application.bot_data["finance_service"])
+    try:
+        result = await asyncio.to_thread(
+            _month_report_or_message, service.gateway, year, month, today
+        )
+        text = result if isinstance(result, str) else render_month_report(result)
+        for part in split_message(text):
+            await msg.reply_text(part)
+    except Exception as e:
+        log.warning("Errore durante /report: %s", type(e).__name__)
+        await msg.reply_text(REPORT_ERROR_TEXT)
 
 
 def _user_error_message(e: Exception) -> str:
@@ -208,5 +307,7 @@ def build_application(
     app.bot_data["finance_service"] = finance_service
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("annulla", cmd_annulla))
+    app.add_handler(CommandHandler("budget", cmd_budget))
+    app.add_handler(CommandHandler("report", cmd_report))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     return app
