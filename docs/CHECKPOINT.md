@@ -5,12 +5,12 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passo 2 completo e in `main`)
+**Ultimo aggiornamento:** 2026-11-30 (passo 3 in `main`, applicazione in attesa di approvazione)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. Phase 1: passi 1 e 2 fatti; prossimo il passo 3.
+esistente. Phase 1: passi 1–3 fatti nel codice; resta da applicare la revisione storica.
 
 Fatto il 2026-11-30:
 
@@ -66,20 +66,17 @@ Numerazione del "Piano Incrementale" nel design.
   di studio che resta `Subscriptions`, apparamento in entrata/uscita/senza direzione,
   supermercato e prelievo contanti invariati).
 
-**Passo 3 – Script di revisione delle righe storiche** (legge Notion reale; il file privato aiuta
-a riconoscere i casi):
+**Passo 3 – Revisione delle righe storiche**: fatto, in `main`.
 
-- Candidate: righe con "poker"/"apparament" o parole di `[checks]` nel `Name` e senza la categoria
-  corrispondente, piu le righe senza categoria.
-- Anteprima per `page_id`: `Name`, data, lato (uscita/entrata), categorie prima e dopo, esito
-  `proposta` o `incerto`. Proposta dell'LLM sulla sola riga, nessun importo nel prompt se non serve.
-- Regola di sostituzione: `Poker`/`Apparamento` **sostituiscono tutte** le categorie dello stesso
-  lato; l'altro lato resta vuoto (XOR). Le righe senza categoria ricevono la proposta sul lato
-  indicato dall'LLM.
-- Scrittura con un nuovo `NotionGateway.update_categories(page_id, ...)` (non `save_transaction`,
-  che crea pagine), solo per le righe **approvate dall'utente** e ancora uguali all'anteprima
-  (confronto di `last_edited_time`).
-- Target `make` e formato dell'anteprima: scelta implementativa.
+- `make review-labels` scrive `.tmp/label-review.csv` (proposte deterministiche, colonna
+  `approva` vuota); `make review-labels-apply` mostra il piano, `CONFIRM=1` scrive. Scrive solo
+  righe approvate, con stesso `last_edited_time` e stesse categorie dell'anteprima
+  (`NotionGateway.update_categories`). Eccezioni locali in `[checks] review_exclude`.
+- Review Codex: 3 P1 + 2 P2 corretti dal worker; il ricontrollo segnala rischi residui accettati
+  dall'utente (modifica manuale del CSV, modifiche concorrenti in Notion nello stesso minuto:
+  Notion non ha scritture condizionali). Regola d'uso: anteprima, approvazione e applicazione
+  senza toccare Notion nel frattempo; la colonna `prima` permette di tornare indietro.
+- Prossimo: l'utente approva l'elenco delle proposte, poi apply (prima senza conferma).
 
 **Passo 4 – `app/analysis/`**: `records.py` (`StoredTx` spostato), `ledger.py` con la tabella di
 precedenza, anomalie, test di partizione con fixture sintetica (invarianti nel design).
@@ -100,8 +97,9 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 
 - Riavviare il bot, se acceso, per caricare il passo 2.
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
-- Popolare il DB `Accantonamenti` (buste e bankroll, saldi dalla pagina di ripartizione) prima
-  del passo 9.
+- DB `Accantonamenti`: create `Tagliando`, `Bollo Picanto`, `Assicurazione auto` (quota
+  arrotondata al centesimo). Mancano `Condominio` e `Bankroll Poker`; da chiarire se le righe
+  mensili "assicurazione picanto" sono pagamenti o accantonamenti (cambia le parole chiave).
 
 ## Problemi Noti
 
