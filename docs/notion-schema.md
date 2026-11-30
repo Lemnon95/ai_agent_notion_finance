@@ -77,8 +77,9 @@ Il motore non usa ne rollup ne formule Notion per i calcoli: ricalcola tutto dal
 
 ## Categorie Con Significato Per Il Motore
 
-- `Poker` (in `Outcome` e `Income`, dal 2026-11-30): depositi sui siti e tornei in uscita,
-  prelievi e vincite in entrata. Tipo `poker` nel ledger; muove la busta bankroll.
+- `Poker` (in `Outcome` e `Income`, dal 2026-11-30): solo gioco online. Depositi sui siti e
+  tornei online in uscita, prelievi e vincite in entrata. Partite e tornei dal vivo restano
+  `Wants, Fun` (vincite `Other Income`). Tipo `poker` nel ledger; muove la busta bankroll.
 - `Apparamento` (in `Outcome` e `Income`, dal 2026-11-30): rettifica che allinea Notion al saldo
   reale di un conto, senza causale. Tipo `adjustment` nel ledger.
 - `Risparmio` (account e categorie) e altre categorie di risparmio storiche: vecchio sistema, non

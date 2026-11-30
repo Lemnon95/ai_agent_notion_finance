@@ -294,10 +294,14 @@ dal repo.
   eterogenei (depositi e prelievi dai siti, tornei) senza regole fragili; il motore resta
   deterministico perche legge solo la categoria salvata. Nessuna classificazione LLM durante il
   report (non ripetibile, costosa, dipende dalla disponibilita del modello). Deposito su un sito =
-  `Outcome = Poker`, prelievo/vincita = `Income = Poker`; le serate tra amici possono restare `Fun`
-  a scelta dell'utente. Le parole chiave (nomi dei siti) servono solo da controllo: una riga
-  sospetta senza `Poker` compare nel report come "probabile poker non etichettato". Le righe
-  storiche si etichettano una volta con uno script: l'LLM propone, l'utente rivede, poi si scrive.
+  `Outcome = Poker`, prelievo/vincita = `Income = Poker`. **`Poker` vale solo per il gioco
+  online**: partite e tornei dal vivo sono sempre `Wants, Fun` in uscita e `Other Income` in
+  entrata (decisione dell'utente del 2026-11-30), e non muovono il bankroll. Le parole chiave (nomi
+  dei siti) servono solo da controllo: una riga sospetta senza `Poker` compare nel report come
+  "probabile poker non etichettato", escluse le parole di `[checks] review_exclude` (partite dal
+  vivo, corsi di studio). Le righe storiche si etichettano una volta con uno script: proposte
+  deterministiche (non LLM, scelta del 2026-11-30 per costo e ripetibilita), l'utente approva riga
+  per riga in un CSV, poi si scrive.
 - **Rettifiche: categoria Notion `Apparamento`** (in `Outcome` e in `Income`), stesso schema del
   poker: l'LLM la sceglie al salvataggio, il motore la mappa sul tipo `adjustment` (fuori da
   budget e spese effettive) e il report mostra il totale del mese come indicatore di precisione
@@ -370,7 +374,8 @@ segnala la busta "da ribasare". La quota e fissa per ciclo:
 
 ```
 quota = Quota manuale, se Scadenza e vuota
-quota = max(0, ceil((Importo previsto − Saldo iniziale) / mesi(Data saldo iniziale → Scadenza)))
+quota = max(0, ceil_cent((Importo previsto − Saldo iniziale) / mesi(Data saldo iniziale → Scadenza)))
+# ceil_cent = arrotondamento per eccesso al centesimo (scelta dell'utente del 2026-11-30)
 ```
 
 La formula Notion mostra lo stesso valore, ma il motore lo ricalcola nel codice e non legge le
