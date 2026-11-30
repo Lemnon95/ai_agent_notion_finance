@@ -5,12 +5,12 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (dopo la review Codex dei documenti)
+**Ultimo aggiornamento:** 2026-11-30 (passo 2 in corso, in attesa del worker DeepSeek)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. Phase 1: passo 1 fatto, nessuna domanda aperta blocca i passi successivi.
+esistente. Phase 1: passo 1 fatto, passo 2 in corso sul branch `feat/step2-labeling`.
 
 Fatto il 2026-11-30:
 
@@ -22,6 +22,11 @@ Fatto il 2026-11-30:
 - Creati in Notion (dall'agente, su richiesta dell'utente): categorie `Poker` e `Apparamento` sia
   in `Outcome` sia in `Income`.
 - Procedura di review indipendente con Codex: [`codex-review.md`](codex-review.md).
+- **Orchestrazione** concordata: [`orchestration.md`](orchestration.md) (Claude orchestra, worker
+  DeepSeek Flash via OpenCode in WSL, Codex per le review a rischio, test prima del codice).
+  Agente `nf-implementer` creato in `~/.config/opencode/agents/`.
+- Budget in Notion impostati dall'agente su richiesta dell'utente (`Casa`, `Vestiario`,
+  `Subscriptions`; valori nel file locale). DB `Accantonamenti` creato vuoto.
 
 ## Decisioni Chiave (Sintesi)
 
@@ -35,8 +40,9 @@ Fatto il 2026-11-30:
    `expense`/`income` → `unclassified`. Righe `Risparmio` sempre `legacy`, anche con account.
 4. **Obiettivo di risparmio = flusso dei risparmi liberi** (entrate effettive − spese effettive −
    quote delle buste), valori nel TOML. Stipendio nel mese in cui arriva; interessi inclusi.
-5. **Buste virtuali** per accantonamenti e bankroll poker: DB Notion `Accantonamenti` non ancora
-   creato; si implementano per ultime nella Phase 1.
+5. **Buste virtuali** per accantonamenti e bankroll poker: DB Notion `Accantonamenti` creato
+   vuoto il 2026-11-30 sotto la pagina dei DB transazioni, con lo schema del design; si
+   implementano per ultime nella Phase 1.
 6. **Configurazione personale fuori da git**: `config/finance_rules.toml` ignorato, committato solo
    `config/finance_rules.example.toml` con valori inventati.
 7. **`StoredTx` va in `app/analysis/records.py`** al passo 4: il gateway importa da `analysis`,
@@ -46,22 +52,17 @@ Fatto il 2026-11-30:
 
 Numerazione del "Piano Incrementale" nel design.
 
-**Passo 2 – Etichettatura al salvataggio** (si fa offline, senza Notion reale e senza file
-privato):
+**Passo 2 – Etichettatura al salvataggio** (branch `feat/step2-labeling`, non ancora in `main`):
 
-- `app/llm.py`, `_build_system_prompt()`: `Poker` per depositi e prelievi sui siti di poker e
-  tornei (in uscita `Outcome = Poker`, in entrata `Income = Poker`); `Apparamento` per
-  l'allineamento di Notion al saldo reale di un conto, mai `Casa`/`Needs`.
-- `app/rule_parser.py`: oggi un testo come "prelievo dal sito di poker 20 euro hype" viene
-  riconosciuto come prelievo contanti (trasferimento verso `Contanti`, `_parse_transfer`) e non
-  arriva mai all'LLM. Il parser deve astenersi (restituire `None`) quando il testo contiene "poker"
-  o "apparament", e quando contiene le parole di `[checks] poker_hints` se il TOML esiste.
-- Apparamento senza direzione ("apparamento hype 5 euro"): non salvare, chiedere se i soldi sono
-  entrati o usciti, come gia succede quando manca l'account. "+5", "-5", "entrati", "usciti"
-  bastano.
-- Test con tassonomia finta su `FinanceService.process_text()` (non solo sul prompt), in entrambe
-  le modalita `RULE_PARSER_MODE` (`conservative`, `balanced`), per: deposito poker, prelievo dal
-  sito, apparamento in entrata, in uscita e senza direzione.
+- Fatto: test red (`bf38f00`); prompt `Poker`/`Apparamento` in `app/llm.py`, astensione del
+  parser su "poker"/"apparament" e sulle `[checks] poker_hints`, loader `app/finance_rules.py`
+  (`1adff10`).
+- Da fare dal worker DeepSeek, brief pronto in `.tmp/step2-brief.md` (locale, ignorato da git):
+  hint nel `FinanceService`, domanda sulla direzione dell'apparamento, `Poker`/`Apparamento`
+  esclusive sul loro lato, `_user_error_message` in `telegram_bot.py`. Test in
+  `tests/test_finance_service.py` (fondo) e `tests/test_telegram_bot.py`.
+- Poi: verifica (`make check`, nessun test toccato), commit, merge su richiesta dell'utente,
+  riavvio del bot. Il primo run del worker si annota qui (passi, file, esito).
 
 **Passo 3 – Script di revisione delle righe storiche** (legge Notion reale; il file privato aiuta
 a riconoscere i casi):
@@ -95,11 +96,14 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 
 ## In Attesa Dall'Utente
 
-- Impostare in Notion il `Budget` di `Casa`, `Vestiario`, `Subscriptions` (serve al passo 5).
-- Riavviare il bot se acceso, per caricare `Poker` e `Apparamento` (serve prima di usarlo con il
-  passo 2).
+- Decidere il `Budget` di `Eating Out and Takeway` (in Notion un valore diverso da quello
+  concordato; dettagli nel file locale).
+- Installare OpenCode in WSL e inserire la chiave DeepSeek (comandi in
+  [`orchestration.md`](orchestration.md)); serve per far partire il worker del passo 2.
+- Riavviare il bot dopo il merge del passo 2.
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
-- Creare (o far creare con conferma) il DB `Accantonamenti` (serve al passo 9).
+- Popolare il DB `Accantonamenti` (buste e bankroll, saldi dalla pagina di ripartizione) prima
+  del passo 9.
 
 ## Problemi Noti
 

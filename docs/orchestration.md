@@ -1,0 +1,118 @@
+# Orchestrazione Degli Agenti
+
+Come si divide il lavoro fra Claude Code, il worker DeepSeek e Codex, con il minimo costo.
+Concordato con l'utente il 2026-11-30, sul modello di un altro progetto dell'utente, alleggerito
+perche questo e un bot personale.
+
+## Ruoli E Costi
+
+| Ruolo | Strumento | Costo | Fa |
+|---|---|---|---|
+| Orchestratore | Claude Code | abbonamento (quota) | specifiche, brief, test, verifiche, documenti, operazioni Notion, fix fino a circa 30 righe |
+| Worker | DeepSeek Flash via OpenCode, agente `nf-implementer` | API a consumo (centesimi per run) | blocchi di codice piu ampi, su brief |
+| Revisore | Codex Sol 6.2 High | abbonamento (quota separata) | review indipendente in sola lettura, solo per blocchi a rischio |
+
+Principio: la quota Claude e la risorsa scarsa. Claude ragiona e verifica; il codice lungo lo
+scrive DeepSeek; Codex controlla solo dove un errore costa caro.
+
+## Quando Delegare
+
+- **Claude fa da se**: documentazione, prompt, fix e funzioni piccole (circa 30 righe), correzioni
+  dopo un run del worker o una review, operazioni Notion su richiesta dell'utente.
+- **Worker DeepSeek**: tutto il resto. Un risultato verificabile per run, circa quattro file
+  modificabili, file e simboli da leggere indicati nel brief. Escalation a `deepseek/deepseek-v4-pro`
+  solo motivata e approvata dall'utente.
+- **Review Codex** ([procedura](codex-review.md)): blocchi che scrivono su Notion (script di
+  revisione storica, `update_categories`) o che calcolano i conti (ledger, regole, buste,
+  `month_check`). Una passata; ricontrollo solo per finding gravi. Niente review per prompt, UX e
+  documenti, salvo richiesta dell'utente.
+- **Regola di arresto**: dopo due cicli falliti sullo stesso problema (worker o Claude) fermarsi
+  e avvisare l'utente.
+
+## Test Prima Del Codice
+
+- I test si scrivono **prima** dell'implementazione e devono fallire sul codice attuale per il
+  motivo atteso. Commit separato "... (red)".
+- Codice del worker: i test li scrive Claude; il worker non crea ne modifica file in `tests/`
+  (divieto tecnico nella definizione dell'agente). Se un test gli sembra sbagliato lo segnala.
+- Codice di Claude: per i fix piccoli i test li scrive Claude stesso (scelta dell'utente del
+  2026-11-30, per costo); per i blocchi a rischio la review Codex fa da controllo indipendente.
+- Dopo il worker: `git diff --name-only <commit dei test>..` non deve contenere file di test.
+
+## Ciclo Di Un Blocco
+
+1. Branch `feat/<blocco>` da `main`.
+2. Test red (commit), poi la parte di Claude se c'e (commit).
+3. Brief in `.tmp/<blocco>-brief.md` dal modello sotto.
+4. Run del worker, in background:
+
+   ```bash
+   opencode run --agent nf-implementer --model deepseek/deepseek-flash --format json \
+     --file .tmp/<blocco>-brief.md "Esegui il brief allegato." \
+     > .tmp/<blocco>-worker.jsonl 2> .tmp/<blocco>-worker.err
+   ```
+
+5. Controllo: niente test toccati, lettura del diff e del rapporto `.tmp/<blocco>-report.md`,
+   `make check`. Per ogni run annotare nel checkpoint passi, file toccati ed esito, finche il
+   worker non e collaudato.
+6. Review Codex se il blocco e a rischio.
+7. Commit, aggiornamento di [`CHECKPOINT.md`](CHECKPOINT.md). Merge in `main` e push solo su
+   richiesta dell'utente.
+
+`.tmp/` e ignorato da git ed e solo area di lavoro: nessun documento committato lo cita come
+prova.
+
+## Worker: Installazione E Agente
+
+- OpenCode 2.x **dentro WSL** (`~/.opencode/bin/opencode`), non quello di Windows: lavora
+  direttamente sul repository e sulla sua `.venv`. Installazione e chiave DeepSeek le fa
+  l'utente:
+
+  ```bash
+  curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.2.5
+  ~/.opencode/bin/opencode auth login   # provider DeepSeek, incollare la chiave API
+  ```
+- Agente `nf-implementer` in `~/.config/opencode/agents/nf-implementer.md` (fuori dal repository,
+  si modifica solo con l'ok dell'utente; deve iniziare con `---` senza BOM). Permessi: lettura e
+  modifica nel progetto; vietati `.env`, `docs/private/`, `config/finance_rules.toml`, `.git/`,
+  `tests/`, `requirements*`, file degli agenti; nessuna rete, subagente o cartella esterna; 80
+  passi.
+- Comandi consentiti, uno alla volta: `.venv/bin/python -m pytest`, `-m ruff check`, `-m black`,
+  `-m mypy`. Diversamente dall'altro progetto il worker puo lanciare i test: corregge da solo i
+  propri errori e risparmia iterazioni di Claude.
+- Prima del primo run di una sessione: `opencode debug agents` per verificare che i permessi
+  siano caricati.
+
+## Modello: Brief Per Il Worker
+
+```markdown
+# Brief <blocco> — <risultato in una riga>
+
+Repository ai_agent_notion_finance, branch `feat/<blocco>` (HEAD `<sha>`). Non sei solo nel
+repository: preserva le modifiche altrui, niente reset, checkout o riscritture estese.
+
+## Regola di prodotto
+<2–5 frasi e riferimento a docs/financeguardian-design.md, sezione.>
+
+## Situazione attuale
+<Cosa fa oggi il codice: file, funzione, circa riga.>
+
+## Compito
+1. <Passo verificabile, con file e tipi coinvolti.>
+
+## Test
+<Test gia scritti, in sola lettura: file e nomi. Oggi falliscono; devono passare.>
+
+## File
+<Elenco esplicito. Altri file solo se servono: elencali nel rapporto.>
+
+## Esclusioni
+<Aree da non toccare.> Nessuna dipendenza nuova. Nessuna chiamata reale a Notion, Telegram o LLM.
+Nessun test creato o modificato. Nessun commit.
+
+## Rapporto
+Crea `.tmp/<blocco>-report.md` all'avvio e aggiornalo dopo ogni modifica coerente. Alla fine: file
+modificati, scelte, ambiguita, rischi, test che ritieni sbagliati. Comandi consentiti, esattamente:
+<elenco>. Se serve allargare il perimetro o lo stesso errore si ripete, aggiorna il rapporto e
+fermati.
+```

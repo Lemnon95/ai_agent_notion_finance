@@ -30,7 +30,10 @@ Stack principale:
 - `app/telegram_bot.py`: handler Telegram, orchestrazione del flusso e messaggi utente.
 - `app/finance_service.py`: servizio applicativo; sceglie parser regolistico o LLM, applica
   idempotenza e salva su Notion.
-- `app/rule_parser.py`: parser deterministico per casi semplici e trasferimenti chiari.
+- `app/rule_parser.py`: parser deterministico per casi semplici e trasferimenti chiari; si
+  astiene sui testi di poker e apparamento.
+- `app/finance_rules.py`: legge `config/finance_rules.toml` (ignorato da git); per ora solo
+  `[checks] poker_hints`.
 - `app/idempotency.py`: cache TTL in-memory per evitare duplicati immediati.
 - `app/observability.py`: helper di logging strutturato.
 - `app/llm.py`: prompt runtime, JSON schema dinamico e chiamata LiteLLM.
@@ -48,6 +51,8 @@ Stack principale:
   sui dati. Dettagli personali vanno li, mai nei file committati.
 - `docs/financeguardian-design.md`: design del motore di budget (decisioni e domande aperte).
 - `docs/CHECKPOINT.md`: stato del lavoro e prossimi passi.
+- `docs/orchestration.md`: divisione del lavoro fra Claude Code, worker DeepSeek (OpenCode) e
+  Codex; ciclo di un blocco, test prima del codice, modello del brief.
 - `docs/codex-review.md` + `scripts/codex_review.sh`: come lanciare una review indipendente con
   Codex Sol 6.2 High (sola lettura) quando l'utente la chiede.
 - `scripts/*.py`: diagnostica, smoke test LLM e dump tassonomia.

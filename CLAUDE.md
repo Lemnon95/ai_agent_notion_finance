@@ -63,6 +63,9 @@ sono i valori ammessi a runtime.
   2026-11-27 e rivisto il 2026-11-30 (budget dalla property Notion `Budget`, buste virtuali,
   categorie `Poker`/`Apparamento`). Implementata solo la lettura
   `NotionGateway.query_transactions`. Vedi `docs/financeguardian-design.md`.
+- Orchestrazione (concordata il 2026-11-30): Claude orchestra e fa i fix piccoli, il codice piu
+  ampio va al worker DeepSeek Flash (OpenCode in WSL, agente `nf-implementer`), Codex solo per
+  review dei blocchi a rischio; test prima del codice. Procedura in `docs/orchestration.md`.
 - Review indipendente con Codex Sol 6.2 High ("fai fare un check a Codex"): procedura in
   `docs/codex-review.md`; da WSL si lancia `scripts/codex_review.sh <blocco>` (copia il repo su
   disco Windows, perche il sandbox di Codex non legge WSL).
