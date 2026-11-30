@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passo 2 in corso, in attesa del worker DeepSeek)
+**Ultimo aggiornamento:** 2026-11-30 (passo 2 completo sul branch, in attesa del merge)
 
 ## Dove Siamo
 
@@ -57,12 +57,11 @@ Numerazione del "Piano Incrementale" nel design.
 - Fatto: test red (`bf38f00`); prompt `Poker`/`Apparamento` in `app/llm.py`, astensione del
   parser su "poker"/"apparament" e sulle `[checks] poker_hints`, loader `app/finance_rules.py`
   (`1adff10`).
-- Da fare dal worker DeepSeek, brief pronto in `.tmp/step2-brief.md` (locale, ignorato da git):
-  hint nel `FinanceService`, domanda sulla direzione dell'apparamento, `Poker`/`Apparamento`
-  esclusive sul loro lato, `_user_error_message` in `telegram_bot.py`. Test in
-  `tests/test_finance_service.py` (fondo) e `tests/test_telegram_bot.py`.
-- Poi: verifica (`make check`, nessun test toccato), commit, merge su richiesta dell'utente,
-  riavvio del bot. Il primo run del worker si annota qui (passi, file, esito).
+- Fatto dal worker DeepSeek Flash (primo run, 2026-11-30): hint nel `FinanceService`, domanda
+  sulla direzione dell'apparamento, `Poker`/`Apparamento` esclusive sul loro lato,
+  `_user_error_message` in `telegram_bot.py`. Run: 20 passi, circa 0,013 $, 2 file, nessun test
+  toccato, `make check` verde (170 test).
+- Resta: merge in `main` su richiesta dell'utente, poi riavvio del bot.
 
 **Passo 3 – Script di revisione delle righe storiche** (legge Notion reale; il file privato aiuta
 a riconoscere i casi):
@@ -98,8 +97,6 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 
 - Decidere il `Budget` di `Eating Out and Takeway` (in Notion un valore diverso da quello
   concordato; dettagli nel file locale).
-- Installare OpenCode in WSL e inserire la chiave DeepSeek (comandi in
-  [`orchestration.md`](orchestration.md)); serve per far partire il worker del passo 2.
 - Riavviare il bot dopo il merge del passo 2.
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
 - Popolare il DB `Accantonamenti` (buste e bankroll, saldi dalla pagina di ripartizione) prima
