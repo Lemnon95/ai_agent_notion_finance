@@ -102,6 +102,16 @@ def _special_label_lines(outcome: list[str], income: list[str]) -> list[str]:
                 "['Wants', 'Fun'], la vincita è un'ENTRATA 'Other Income'."
             ),
         ]
+    if "AI" in outcome:
+        lines += [
+            "",
+            "CREDITI AI (categoria 'AI'):",
+            (
+                "- Ricariche di crediti o token per servizi AI a consumo (es. DeepSeek, crediti "
+                "API) → SPESA con outcome_categories = ['Wants', 'AI']. Gli abbonamenti mensili "
+                "(es. ChatGPT, Claude) restano 'Subscriptions'."
+            ),
+        ]
     if "Apparamento" in outcome or "Apparamento" in income:
         lines += [
             "",
