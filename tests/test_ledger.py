@@ -303,3 +303,69 @@ def test_entry_direction_follows_the_filled_side() -> None:
     assert entries["in"].direction == "in"
     assert entries["none"].direction is None
     assert entries["both"].direction is None
+
+
+# ---------- correzioni della review (passo 4) ----------
+
+
+@pytest.mark.parametrize("amount", ["-10", "0", "NaN", "Infinity", "-Infinity"])
+def test_invalid_amounts_are_unclassified_and_kept_out_of_totals(amount: str) -> None:
+    rows = [
+        tx(amount, outcome=("Wants", "Fun"), page_id="bad"),
+        tx("10", outcome=("Wants", "Fun"), page_id="ok"),
+    ]
+    ledger = build_ledger(rows, CONFIG)
+    entries = {e.tx.page_id: e for e in ledger.entries}
+
+    assert entries["bad"].type == "unclassified"
+    assert "invalid_amount" in entries["bad"].anomalies
+    assert ledger.totals().gross_out == Decimal("10.00")
+
+
+def test_invalid_amount_transfer_does_not_pair() -> None:
+    d = dt.date(2026, 3, 1)
+    found = _anomalies(
+        [
+            tx("-50", outcome=("Prelievo",), date=d, page_id="neg-out"),
+            tx("-50", income=("Prelievo",), date=d, page_id="neg-in"),
+        ]
+    )
+
+    assert "invalid_amount" in found["neg-out"]
+    assert "one_leg_transfer" not in found["neg-out"]
+    assert "one_leg_transfer" not in found["neg-in"]
+
+
+def test_gross_total_does_not_depend_on_how_rows_are_typed() -> None:
+    as_expense = [tx("10.005", outcome=("Wants", "Fun")), tx("10.005", outcome=("Wants", "Fun"))]
+    one_poker = [tx("10.005", outcome=("Wants", "Fun")), tx("10.005", outcome=("Poker",))]
+
+    gross_a = build_ledger(as_expense, CONFIG).totals().gross_out
+    gross_b = build_ledger(one_poker, CONFIG).totals().gross_out
+
+    # Ogni riga e arrotondata al centesimo (10,01), poi si somma.
+    assert gross_a == gross_b == Decimal("20.02")
+
+
+def test_totals_ignore_the_callers_decimal_context() -> None:
+    import decimal
+
+    rows = [
+        tx("1.234", outcome=("Wants",)),
+        tx("1.001", outcome=("Wants",)),
+        tx("1E+20", outcome=("Wants",)),
+    ]
+    expected = build_ledger(rows, CONFIG).totals()
+
+    with decimal.localcontext() as ctx:
+        ctx.prec = 3
+        assert build_ledger(rows, CONFIG).totals() == expected
+
+    assert expected.out_by_type["expense"] == Decimal("100000000000000000002.23")
+
+
+def test_duplicate_page_ids_are_refused() -> None:
+    row = tx("10", outcome=("Wants",), page_id="same")
+
+    with pytest.raises(ValueError, match="same"):
+        build_ledger([row, row], CONFIG)
