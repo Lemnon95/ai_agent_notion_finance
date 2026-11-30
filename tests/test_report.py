@@ -220,3 +220,93 @@ def test_report_is_deterministic() -> None:
     rows = _march()
 
     assert report(rows=rows) == report(rows=list(reversed(rows)), ytd=rows)
+
+
+# ---------- correzioni della review (passo 6) ----------
+
+
+def test_report_is_unknown_when_year_data_is_missing_for_an_active_year_rule() -> None:
+    r = build_month_report(
+        year=2026,
+        month=3,
+        rows=_march(),
+        ytd_rows=None,
+        undated_count=0,
+        ledger_config=CONFIG,
+        rules=RULES,
+        tags=TAGS,
+        exclusions=EXCLUSIONS,
+        poker_hints=(),
+        review_exclude=(),
+        ignore_categories=IGNORE,
+        today=dt.date(2026, 4, 2),
+    )
+
+    assert r.status == "UNKNOWN"
+
+
+def test_year_goal_stays_pending_for_a_past_month_opened_after_year_end() -> None:
+    late = dt.date(2027, 1, 5)
+    march = {res.rule_id: res for res in report(today=late).rules}
+
+    assert march["savings:year"].state == "PENDING"
+    assert march["savings:month"].state == "OK"
+
+
+def test_year_goal_is_final_in_december_after_year_end() -> None:
+    december = [
+        tx("2000", "stipendio", income=("Salary",), date=dt.date(2026, 12, 1)),
+        tx("100", "spesa", outcome=("Needs", "Supermarket"), date=dt.date(2026, 12, 2)),
+    ]
+    r = report(rows=december, ytd=december, today=dt.date(2027, 1, 5), month=12)
+
+    assert {res.rule_id: res.state for res in r.rules}["savings:year"] == "VIOLATED"
+
+
+def test_transfer_across_the_month_boundary_is_not_one_leg() -> None:
+    out_jan = tx("300", "prelievo", outcome=("Prelievo",), date=dt.date(2026, 1, 31))
+    in_feb = tx("300", "prelievo", income=("Prelievo",), date=dt.date(2026, 2, 1))
+    feb_expense = tx("10", "pane", outcome=("Needs", "Supermarket"), date=dt.date(2026, 2, 3))
+    rows = [out_jan, in_feb, feb_expense]
+
+    feb = report(rows=rows, ytd=rows, month=2)
+    jan = report(rows=rows, ytd=rows, month=1)
+
+    assert feb.anomalies == () and jan.anomalies == ()
+    # totali e regole solo sulle righe del mese
+    assert feb.totals is not None and jan.totals is not None
+    assert feb.totals.in_by_type["transfer"] == Decimal("300.00")
+    assert feb.totals.out_by_type["transfer"] == Decimal("0.00")
+    assert feb.effective_expense == Decimal("10.00")
+    assert jan.totals.out_by_type["transfer"] == Decimal("300.00")
+    assert jan.effective_expense == Decimal("0.00")
+
+
+def test_real_one_leg_transfer_at_the_boundary_is_still_flagged() -> None:
+    out_jan = tx("300", "prelievo", outcome=("Prelievo",), date=dt.date(2026, 1, 31))
+
+    jan = report(rows=[out_jan], ytd=[out_jan], month=1)
+
+    assert jan.anomalies[0].codes == ("one_leg_transfer",)
+
+
+def test_expense_order_ignores_the_callers_decimal_context() -> None:
+    import decimal
+
+    rows = [
+        tx("123.40", "a", outcome=("Fun",)),
+        tx("123.10", "b", outcome=("Travel",)),
+    ]
+    with decimal.localcontext() as ctx:
+        ctx.prec = 2
+        order = [c for c, _ in report(rows=rows, ytd=rows).expense_by_category]
+
+    assert order == ["Fun", "Travel"]
+
+
+def test_already_labelled_poker_with_xor_violation_is_not_probable_poker() -> None:
+    row = tx("10", "ricarica pokerstars", outcome=("Poker",), income=("Other Income",))
+
+    r = report(rows=[row], ytd=[row])
+
+    assert r.anomalies[0].codes == ("xor_violation",)

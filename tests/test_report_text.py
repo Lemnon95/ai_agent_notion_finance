@@ -79,3 +79,11 @@ def test_unknown_report_says_notion_was_unreachable() -> None:
 
     assert "Notion" in text
     assert "sconosciut" in text.casefold()
+
+
+def test_huge_amounts_render_with_the_default_decimal_context() -> None:
+    import dataclasses
+
+    report = dataclasses.replace(_report(), effective_expense=Decimal("1E+27"))
+
+    assert "Spese" in render_month_report(report)

@@ -769,3 +769,50 @@ def test_read_category_budgets_rejects_duplicate_with_and_without_budget(
 
     with pytest.raises(ValueError, match="Casa"):
         gateway.read_category_budgets()
+
+
+# ---------- paginazione incompleta e relation troncate (review passo 6) ----------
+
+
+class BrokenCursorDatabases(FakeTxDatabases):
+    """Notion risponde has_more=True ma senza next_cursor, su ogni database."""
+
+    def query(self, **kwargs: Any) -> dict[str, Any]:
+        result = dict(super().query(**kwargs))
+        result["has_more"] = True
+        result["next_cursor"] = None
+        return result
+
+
+def _broken_gateway(monkeypatch: MonkeyPatch) -> NotionGateway:
+    gateway, client = _gateway(monkeypatch)
+    client.databases = BrokenCursorDatabases(
+        client.databases.props, client.databases.pages, [_tx_page("tx-1", "x", 1, "2026-11-01")]
+    )
+    return gateway
+
+
+def test_query_transactions_refuses_incomplete_pagination(monkeypatch: MonkeyPatch) -> None:
+    gateway = _broken_gateway(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="paginazione"):
+        gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+
+def test_taxonomy_and_budgets_refuse_incomplete_pagination(monkeypatch: MonkeyPatch) -> None:
+    gateway = _broken_gateway(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="paginazione"):
+        gateway.read_taxonomy()
+    with pytest.raises(RuntimeError, match="paginazione"):
+        gateway.read_category_budgets()
+
+
+def test_truncated_relation_is_reported_as_unresolved(monkeypatch: MonkeyPatch) -> None:
+    page = _tx_page("tx-1", "spesa", 10, "2026-11-01", outcome=("out-needs",))
+    page["properties"]["Outcome"]["has_more"] = True
+    gateway, _ = _tx_gateway(monkeypatch, [page])
+
+    row = gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))[0]
+
+    assert "Outcome" in row.unresolved_relations
