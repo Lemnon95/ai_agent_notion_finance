@@ -98,17 +98,15 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 - Impostare in Notion il `Budget` di `Casa`, `Vestiario`, `Subscriptions` (serve al passo 5).
 - Riavviare il bot se acceso, per caricare `Poker` e `Apparamento` (serve prima di usarlo con il
   passo 2).
-- Decidere come sistemare le fixture `tests/fixtures/transaction_regressions.json`: molte
-  derivano da righe Notion reali (vedi sotto).
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
 - Creare (o far creare con conferma) il DB `Accantonamenti` (serve al passo 9).
 
 ## Problemi Noti
 
-- **Fixture con dati reali**: in `tests/fixtures/transaction_regressions.json` (dal commit
-  `e224745`, luglio 2026) 20 casi su 50 hanno il testo identico a un `Name` Notion reale e 9
-  coincidono per importo e conto. Vanno resi sintetici preservando cio che testano (formati di
-  importo, date, refusi, trasferimenti). Decisione dell'utente in attesa.
+- **Fixture esistenti con dati reali**: in `tests/fixtures/transaction_regressions.json` (dal
+  commit `e224745`, luglio 2026) molti casi derivano da righe Notion reali. Il 2026-11-30 l'utente
+  ha deciso di **lasciarle cosi** (niente riscrittura ne pulizia della storia). Le **nuove**
+  fixture devono comunque essere sintetiche.
 
 ## Domande Ancora Aperte
 
