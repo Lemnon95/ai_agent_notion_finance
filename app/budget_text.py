@@ -131,6 +131,12 @@ def _split_parts(text: str, limit: int, max_parts: int) -> list[str]:
         parts.append("\n".join(current_lines))
         consumed_after.append(len(lines))
 
+    # Le parti di sole righe vuote non si inviano: non contano per il limite di messaggi.
+    kept = [(part, consumed) for part, consumed in zip(parts, consumed_after, strict=True)]
+    kept = [(part, consumed) for part, consumed in kept if part.strip()]
+    parts = [part for part, _ in kept]
+    consumed_after = [consumed for _, consumed in kept]
+
     if len(parts) <= max_parts:
         return parts
 

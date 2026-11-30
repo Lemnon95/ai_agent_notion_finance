@@ -354,12 +354,13 @@ def build_application(
         .build()
     )
     app.bot_data["finance_service"] = finance_service
-    # /budget e /report aprono un gateway nuovo a ogni report e rispondono solo a questi utenti.
+    # /budget e /report aprono un gateway nuovo a ogni report e rispondono solo a questi utenti;
+    # block=False: un report lento non trattiene in coda le spese inviate subito dopo.
     app.bot_data["report_gateway_factory"] = NotionGateway
     app.bot_data["allowed_user_ids"] = settings.telegram_allowed_user_ids
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("annulla", cmd_annulla))
-    app.add_handler(CommandHandler("budget", cmd_budget))
-    app.add_handler(CommandHandler("report", cmd_report))
+    app.add_handler(CommandHandler("budget", cmd_budget, block=False))
+    app.add_handler(CommandHandler("report", cmd_report, block=False))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     return app

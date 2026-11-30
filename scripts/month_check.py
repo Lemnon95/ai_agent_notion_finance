@@ -96,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
         year, month = today.year, today.month
     else:
         year, month = args.month
+    # Anche il mese ricavato da --today deve stare nell'intervallo di --month.
+    if not 2000 <= year <= 2100:
+        parser.error(f"anno fuori intervallo 2000-2100: {year}")
 
     try:
         cfg = load_finance_rules()
