@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfo
 
 from notion_client import Client
 
-from .models import NotionTx, StoredTx
+from .analysis.records import StoredTx
+from .models import NotionTx
 from .settings import settings
 from .taxonomy import Taxonomy
 

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
 
-from .models import StoredTx
+from .analysis.records import StoredTx
 from .notion_gateway import StalePageError
 from .taxonomy import Taxonomy
 
