@@ -88,6 +88,7 @@ def test_system_prompt_explains_poker_and_apparamento_when_in_taxonomy() -> None
     assert "['Apparamento']" in prompt
     # Le partite dal vivo tra amici restano Fun (scelta dell'utente del 2026-11-30).
     assert "dal vivo" in prompt
+    assert "tornei dal vivo" in prompt
     assert "['Wants', 'Fun']" in prompt
 
 

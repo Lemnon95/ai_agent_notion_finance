@@ -85,7 +85,7 @@ def _special_label_lines(outcome: list[str], income: list[str]) -> list[str]:
             "",
             "POKER (categoria 'Poker', senza MACRO):",
             (
-                "- Deposito o ricarica su un sito di poker, iscrizione a un torneo, buy-in → "
+                "- Deposito o ricarica su un sito di poker, iscrizione a un torneo online → "
                 "SPESA con outcome_categories = ['Poker']."
             ),
             (
@@ -97,8 +97,9 @@ def _special_label_lines(outcome: list[str], income: list[str]) -> list[str]:
                 "categoria della spesa (es. 'Subscriptions')."
             ),
             (
-                "- Partite di poker dal vivo tra amici (a casa di qualcuno, serate) NON sono "
-                "'Poker': la spesa è ['Wants', 'Fun'], la vincita è un'ENTRATA 'Other Income'."
+                "- Partite di poker dal vivo tra amici (a casa di qualcuno, serate) e tornei dal "
+                "vivo (es. in un circolo o in un'altra città) NON sono 'Poker': la spesa è "
+                "['Wants', 'Fun'], la vincita è un'ENTRATA 'Other Income'."
             ),
         ]
     if "Apparamento" in outcome or "Apparamento" in income:
