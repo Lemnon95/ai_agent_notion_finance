@@ -64,6 +64,26 @@ async def cmd_annulla(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await msg.reply_text(_format_undo_message(undone), parse_mode=ParseMode.MARKDOWN)
 
 
+def _user_error_message(e: Exception) -> str:
+    """Traduce un'eccezione del servizio nel messaggio Telegram per l'utente."""
+    emsg = str(e)
+    if "missing direction" in emsg:
+        return (
+            "⚠️ Per un apparamento dimmi la direzione: riscrivi il messaggio con "
+            "«entrati»/«usciti» oppure +5/-5."
+        )
+    if "unsupported account" in emsg:
+        accounts = ", ".join(taxonomy.accounts) or "un account configurato in Notion"
+        return f"⚠️ Account non valido. Prova a specificare: {accounts}."
+    if "unknown category" in emsg or "provide at least one" in emsg:
+        return "⚠️ Categoria non riconosciuta. Aggiungi dettagli " "(es. 'al bar', 'supermercato')."
+    if "amount must be > 0" in emsg:
+        return "⚠️ L'importo deve essere maggiore di 0."
+    if "date too far" in emsg:
+        return "⚠️ La data sembra troppo lontana: usa oggi/ieri o una data recente."
+    return "❌ Non sono riuscito a registrare. Riprova riformulando."
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.effective_message
     if not msg or not msg.text:
@@ -77,21 +97,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     except Exception as e:
         log.exception("Errore durante l'elaborazione del messaggio: %s", e)
-        emsg = str(e)
-        if "unsupported account" in emsg:
-            accounts = ", ".join(taxonomy.accounts) or "un account configurato in Notion"
-            user_msg = f"⚠️ Account non valido. Prova a specificare: {accounts}."
-        elif "unknown category" in emsg or "provide at least one" in emsg:
-            user_msg = (
-                "⚠️ Categoria non riconosciuta. Aggiungi dettagli " "(es. 'al bar', 'supermercato')."
-            )
-        elif "amount must be > 0" in emsg:
-            user_msg = "⚠️ L'importo deve essere maggiore di 0."
-        elif "date too far" in emsg:
-            user_msg = "⚠️ La data sembra troppo lontana: usa oggi/ieri o una data recente."
-        else:
-            user_msg = "❌ Non sono riuscito a registrare. Riprova riformulando."
-        await msg.reply_text(user_msg)
+        await msg.reply_text(_user_error_message(e))
         return
 
     # Da qui in poi la pagina Notion e gia stata creata: non mandare messaggi di fallimento

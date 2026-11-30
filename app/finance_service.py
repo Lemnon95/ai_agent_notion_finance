@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import httpx
 
+from .finance_rules import load_poker_hints
 from .idempotency import IdempotencyStore, make_plan_key
 from .llm import extract_transaction
 from .model_lifecycle import fetch_shutdown_date, openai_model_name, shutdown_warning
@@ -38,6 +41,14 @@ _CONSERVATIVE_OUTCOME_DETAILS = {
 _CONSERVATIVE_INCOME_CATEGORIES = {"Salary"}
 _MACRO_CATEGORIES = {"Needs", "Savings", "Wants"}
 
+# Rettifiche di saldo (apparamento): la direzione va dedotta dal testo, non dall'LLM.
+_APPARAMENT_RE = re.compile(r"apparament", re.IGNORECASE)
+_INCOME_WORD_RE = re.compile(r"\bentrat\w*", re.IGNORECASE)
+_OUTCOME_WORD_RE = re.compile(r"\buscit\w*", re.IGNORECASE)
+# Un numero con segno esplicito; il lookbehind evita la data ISO ("2026-11-30").
+_SIGNED_NUMBER_RE = re.compile(r"(?<!\d)([+-])\s*\d")
+_LABEL_CATEGORIES = ("Poker", "Apparamento")
+
 
 @dataclass
 class SavedTransaction:
@@ -59,9 +70,14 @@ class FinanceService:
         self,
         gateway: NotionGateway | None = None,
         idempotency: IdempotencyStore[ProcessResult] | None = None,
+        poker_hints: Sequence[str] | None = None,
     ) -> None:
         self.gateway = gateway or NotionGateway()
         self.idempotency = idempotency or IdempotencyStore[ProcessResult]()
+        # Hint di poker: None significa "caricale dal TOML al bootstrap". Prima del bootstrap
+        # restano vuote, cosi process_text non dipende dal file di configurazione.
+        self._poker_hints_pending = poker_hints is None
+        self.poker_hints: tuple[str, ...] = () if poker_hints is None else tuple(poker_hints)
         # Ultima registrazione per chat (chiave idempotenza + risultato), per /annulla.
         # Solo in memoria: si perde al riavvio del bot.
         self._last_saved: dict[int | None, tuple[str, ProcessResult]] = {}
@@ -71,6 +87,9 @@ class FinanceService:
     def bootstrap(self) -> None:
         self.gateway.verify_schema()
         set_taxonomy(self.gateway.read_taxonomy())
+        if self._poker_hints_pending:
+            self.poker_hints = load_poker_hints()
+            self._poker_hints_pending = False
         default_account = settings.default_account
         if default_account and default_account not in taxonomy.accounts:
             raise ValueError(
@@ -86,7 +105,9 @@ class FinanceService:
         )
 
     async def process_text(self, text: str, chat_id: int | None = None) -> ProcessResult:
-        rule_result = parse_with_rules(text, taxonomy)
+        # Un apparamento senza direzione non si salva: va chiesto all'utente (prima dell'LLM).
+        apparamento_direction = _apparamento_direction(text)
+        rule_result = parse_with_rules(text, taxonomy, abstain_hints=self.poker_hints)
         if rule_result and _should_use_rule_result(rule_result, settings.rule_parser_mode):
             parser: Literal["rules", "llm"] = "rules"
             plan = rule_result.transactions
@@ -103,7 +124,8 @@ class FinanceService:
                     count=len(rule_result.transactions),
                 )
             parser = "llm"
-            plan = [await self._extract_with_llm(text)]
+            tx = await self._extract_with_llm(text)
+            plan = [_apply_label_rules(tx, apparamento_direction)]
             plan_kind = "single"
 
         key = make_plan_key(chat_id, plan)
@@ -217,6 +239,54 @@ def notion_tx_from_llm(llm_data: dict[str, Any]) -> NotionTx:
     tx = NotionTx.from_extracted(ext)
     if account_is_default:
         tx.account_is_default = True
+    return tx
+
+
+def _apparamento_direction(text: str) -> Literal["income", "outcome"] | None:
+    """Direzione dell'apparamento, o None se il testo non ne parla.
+
+    Solleva ValueError quando il testo parla di apparamento ma non indica se i soldi sono
+    entrati o usciti (o li indica entrambi).
+    """
+    if not _APPARAMENT_RE.search(text):
+        return None
+    incoming = bool(_INCOME_WORD_RE.search(text))
+    outgoing = bool(_OUTCOME_WORD_RE.search(text))
+    signs = _SIGNED_NUMBER_RE.findall(text)
+    incoming = incoming or "+" in signs
+    outgoing = outgoing or "-" in signs
+    if incoming == outgoing:
+        raise ValueError("missing direction: apparamento")
+    return "income" if incoming else "outcome"
+
+
+def _apply_label_rules(
+    tx: NotionTx, apparamento_direction: Literal["income", "outcome"] | None
+) -> NotionTx:
+    """Applica la regola Poker/Apparamento a una transazione estratta dall'LLM.
+
+    Un apparamento con direzione forza il lato corrispondente. Altrimenti ``Poker`` o
+    ``Apparamento`` sostituiscono tutte le categorie dello stesso lato. Se la categoria non
+    esiste nella tassonomia corrente la transazione resta com'era.
+    """
+    if apparamento_direction == "income":
+        if "Apparamento" in taxonomy.income_categories:
+            return tx.model_copy(
+                update={"income_categories": ["Apparamento"], "outcome_categories": None}
+            )
+        return tx
+    if apparamento_direction == "outcome":
+        if "Apparamento" in taxonomy.outcome_categories:
+            return tx.model_copy(
+                update={"outcome_categories": ["Apparamento"], "income_categories": None}
+            )
+        return tx
+
+    for label in _LABEL_CATEGORIES:
+        if label in (tx.outcome_categories or []) and label in taxonomy.outcome_categories:
+            return tx.model_copy(update={"outcome_categories": [label], "income_categories": None})
+        if label in (tx.income_categories or []) and label in taxonomy.income_categories:
+            return tx.model_copy(update={"income_categories": [label], "outcome_categories": None})
     return tx
 
 
