@@ -61,8 +61,9 @@ sono i valori ammessi a runtime.
   toccare deploy o webhook.
 - FinanceGuardian (regole di budget, report, consigli AI, Mini App): design concordato il
   2026-11-27 e rivisto il 2026-11-30 (budget dalla property Notion `Budget`, buste virtuali,
-  categorie `Poker`/`Apparamento`). Implementata solo la lettura
-  `NotionGateway.query_transactions`. Vedi `docs/financeguardian-design.md`.
+  categorie `Poker`/`Apparamento`). Stato e prossimi passi in `docs/CHECKPOINT.md`; motore puro in
+  `app/analysis/` (ledger, regole), configurazione in `app/finance_rules.py` +
+  `config/finance_rules.example.toml`. Vedi `docs/financeguardian-design.md`.
 - Orchestrazione (concordata il 2026-11-30): Claude orchestra e fa i fix piccoli, il codice piu
   ampio va al worker DeepSeek Flash (OpenCode in WSL, agente `nf-implementer`), Codex solo per
   review dei blocchi a rischio; test prima del codice. Procedura in `docs/orchestration.md`.

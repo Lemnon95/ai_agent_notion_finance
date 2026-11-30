@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passo 4 in `main`; prossimo il passo 5)
+**Ultimo aggiornamento:** 2026-11-30 (passo 5 pronto sul branch `feat/step5-rules`)
 
 ## Dove Siamo
 
@@ -94,7 +94,16 @@ categorie precedenti in `.tmp/setaside-applied-2026-11-30.json`. Restano spese l
 assicurazione da 74 € di marzo–giugno 2026 (unico segno del premio di luglio 2026). Prova del
 ledger su novembre 2026 (sola lettura): trasferimenti in pari, nessuna anomalia.
 
-**Passi 5–9**: regole e TOML, `scripts/month_check.py`, `/budget` e `/report`, riga di stato dopo
+**Passo 5 – Regole**: fatto sul branch `feat/step5-rules`, in attesa dell'ok al merge.
+`app/analysis/rules.py` (tag, `category_budget_rules`, `evaluate`, stati), `app/finance_rules.py`
+(`load_finance_rules` con validazione), `config/finance_rules.example.toml` (valori inventati),
+`NotionGateway.read_category_budgets`. Due run DeepSeek; review Codex (4 P1, 5 P2) e ricontrollo
+corretti dall'orchestratore. TOML reale locale compilato con i valori concordati. Prova in sola
+lettura su novembre 2026: tutte le regole valutate, stati coerenti.
+Categoria Notion `AI` creata (crediti DeepSeek → `Wants, AI`, prompt aggiornato); le 5 righe
+DeepSeek di novembre corrette. **Riavviare il bot** per caricare `AI`.
+
+**Passi 6–9**: `scripts/month_check.py`, `/budget` e `/report`, riga di stato dopo
 ogni salvataggio, buste virtuali.
 
 ## File Locale Privato

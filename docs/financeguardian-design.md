@@ -181,6 +181,19 @@ Fonti dei limiti:
 Stati: `OK`, `WARNING` (soglia, es. 80%), `LIMIT_REACHED`, `VIOLATED`, `PENDING` (obiettivo minimo
 a periodo non concluso), `UNKNOWN` (dati mancanti o errore Notion), `DISABLED`.
 
+Precisazioni del passo 5 (2026-11-30, dopo la review Codex):
+
+- Le regole di limite contano solo le righe `expense`; un filtro richiede tutte le condizioni non
+  vuote; un filtro vuoto e rifiutato.
+- Nel TOML uno `spending_limit` deve filtrare almeno un tag: i limiti di sola categoria vengono
+  solo dalla property `Budget` di Notion. Prefissi di id riservati: `budget:` e `savings:`.
+- `Budget` = 0 e un limite valido ("non spendere"); negativo, malformato o ambiguo (categoria
+  duplicata con budget diversi o con e senza budget) e un errore.
+- Le `budget_exclusions` valgono solo per i budget di categoria di Notion e solo per le righe che
+  hanno la categoria esclusa.
+- `[classification] transfer_categories` e obbligatorio; nomi vuoti rifiutati.
+- Soglia `WARNING` fissa all'80%, non configurabile.
+
 Anomalie (apparamenti, righe non classificate, senza account, senza data, trasferimenti a una
 gamba, relation non risolte, probabile poker non etichettato) non sono regole: sono controlli che
 compaiono nel report.
