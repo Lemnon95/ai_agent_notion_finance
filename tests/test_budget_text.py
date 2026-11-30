@@ -206,3 +206,41 @@ def test_parse_report_month(args: list[str], expected: tuple[int, int] | None) -
 def test_report_usage_text_shows_an_example() -> None:
     assert "AAAA-MM" in REPORT_USAGE_TEXT
     assert re.search(r"/report \d{4}-\d{2}", REPORT_USAGE_TEXT)
+
+
+def test_blank_lines_between_long_lines_never_make_an_empty_part() -> None:
+    long_line = "z" * TELEGRAM_MAX_CHARS
+    text = "intestazione\n" + long_line + "\n\n" + long_line + "\nfine"
+
+    parts = split_message(text)
+
+    assert parts
+    assert all(part.strip() for part in parts)
+    assert all(telegram_length(part) <= TELEGRAM_MAX_CHARS for part in parts)
+
+
+def test_only_blank_lines_in_the_middle_are_kept_inside_a_part() -> None:
+    assert split_message("a\n\nb") == ["a\n\nb"]
+
+
+@pytest.mark.parametrize(("limit", "max_parts"), [(10, 5), (4096, 0)])
+def test_split_message_rejects_unusable_parameters(limit: int, max_parts: int) -> None:
+    with pytest.raises(ValueError):
+        split_message("testo", limit=limit, max_parts=max_parts)
+
+
+def test_budget_status_formats_huge_amounts_accepted_by_the_engine() -> None:
+    huge = (
+        rule(
+            "savings:month",
+            "Risparmio minimo mensile",
+            "minimum_savings",
+            "PENDING",
+            "1E+27",
+            "1E+27",
+        ),
+    )
+
+    text = render_budget_status(report(rules=huge))
+
+    assert "Risparmio minimo mensile" in text

@@ -543,3 +543,19 @@ def test_explicit_poker_hints_are_not_overridden_by_bootstrap(monkeypatch: Monke
     service.bootstrap()
 
     assert service.poker_hints == ()
+
+
+@pytest.mark.parametrize("error", [ValueError("hint 'valore'"), OSError("permesso negato")])
+def test_bootstrap_survives_an_unreadable_rules_file(
+    monkeypatch: MonkeyPatch, error: Exception
+) -> None:
+    def broken() -> tuple[str, ...]:
+        raise error
+
+    monkeypatch.setattr(settings, "default_account", None)
+    monkeypatch.setattr("app.finance_service.load_poker_hints", broken)
+    service = FinanceService(gateway=cast(Any, FakeGateway()))
+
+    service.bootstrap()
+
+    assert service.poker_hints == ()

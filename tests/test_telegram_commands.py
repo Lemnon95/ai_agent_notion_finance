@@ -18,6 +18,7 @@ from app.analysis.rules import Rule, RuleFilter
 from app.budget_text import REPORT_USAGE_TEXT, TELEGRAM_MAX_CHARS, telegram_length
 from app.finance_rules import FinanceRules
 from app.month_report_service import load_month_report
+from app.notion_gateway import NotionGateway
 from app.report_text import render_month_report
 
 CFG = FinanceRules(
@@ -94,12 +95,33 @@ class FakeMessage:
         self.replies.append((text, kwargs))
 
 
-def _run(handler: Any, gateway: FakeGateway, args: list[str] | None = None) -> FakeMessage:
-    message = FakeMessage()
-    update = SimpleNamespace(effective_message=message, effective_chat=SimpleNamespace(id=7))
-    service = SimpleNamespace(gateway=gateway, model_warning=None)
+OWNER_ID = 4242
+
+
+def _run(
+    handler: Any,
+    gateway: FakeGateway | None,
+    args: list[str] | None = None,
+    *,
+    user_id: int = OWNER_ID,
+    chat_type: str = "private",
+    allowed: frozenset[int] = frozenset({OWNER_ID}),
+    message: Any = None,
+    factory: Any = None,
+) -> Any:
+    message = FakeMessage() if message is None else message
+    update = SimpleNamespace(
+        effective_message=message,
+        effective_chat=SimpleNamespace(id=7, type=chat_type),
+        effective_user=SimpleNamespace(id=user_id),
+    )
     context = SimpleNamespace(
-        application=SimpleNamespace(bot_data={"finance_service": service}),
+        application=SimpleNamespace(
+            bot_data={
+                "report_gateway_factory": (lambda: gateway) if factory is None else factory,
+                "allowed_user_ids": allowed,
+            }
+        ),
         args=[] if args is None else args,
     )
     asyncio.run(handler(update, context))
@@ -300,6 +322,7 @@ def test_build_application_registers_commands_without_reading_rules(
         raise AssertionError("le regole si leggono solo quando servono ai comandi")
 
     monkeypatch.setattr(bot, "load_finance_rules", must_not_be_called)
+    monkeypatch.setattr(bot.settings, "telegram_allowed_user_ids", frozenset({OWNER_ID}))
     service = SimpleNamespace(
         bootstrap=lambda: None, check_model_shutdown=lambda: None, model_warning=None
     )
@@ -313,3 +336,112 @@ def test_build_application_registers_commands_without_reading_rules(
         for command in handler.commands
     }
     assert {"start", "annulla", "budget", "report"} <= commands
+    # Un gateway nuovo per ogni report: niente cache delle categorie lette all'avvio.
+    assert application.bot_data["report_gateway_factory"] is NotionGateway
+    assert application.bot_data["allowed_user_ids"] == frozenset({OWNER_ID})
+
+
+@pytest.mark.parametrize("handler", [bot.cmd_budget, bot.cmd_report])
+def test_each_command_opens_a_fresh_gateway_in_a_worker_thread(handler: Any) -> None:
+    opened: list[int] = []
+
+    def factory() -> FakeGateway:
+        opened.append(threading.get_ident())
+        return FakeGateway(BASE_ROWS)
+
+    _run(handler, None, factory=factory)
+    _run(handler, None, factory=factory)
+
+    assert len(opened) == 2
+    assert threading.get_ident() not in opened
+
+
+@pytest.mark.parametrize("handler", [bot.cmd_budget, bot.cmd_report])
+def test_gateway_that_cannot_be_opened_gives_unknown(handler: Any) -> None:
+    def factory() -> FakeGateway:
+        raise ConnectionError("token=segreto-123")
+
+    message = _run(handler, None, factory=factory)
+
+    text = "\n".join(_texts(message))
+    assert "sconosciuto" in text
+    assert "segreto" not in text
+
+
+@pytest.mark.parametrize("handler", [bot.cmd_budget, bot.cmd_report])
+@pytest.mark.parametrize(
+    ("user_id", "chat_type"),
+    [(999, "private"), (OWNER_ID, "group"), (OWNER_ID, "supergroup"), (999, "group")],
+)
+def test_commands_only_answer_the_owner_in_a_private_chat(
+    handler: Any, user_id: int, chat_type: str
+) -> None:
+    gateway = FakeGateway(BASE_ROWS)
+
+    message = _run(handler, gateway, ["2026-02"], user_id=user_id, chat_type=chat_type)
+
+    assert gateway.calls == []
+    assert _texts(message) == [bot.UNAUTHORIZED_TEXT]
+    assert "Casa" not in bot.UNAUTHORIZED_TEXT
+
+
+@pytest.mark.parametrize("handler", [bot.cmd_budget, bot.cmd_report])
+def test_without_allowed_users_the_commands_are_disabled_and_show_the_user_id(
+    handler: Any,
+) -> None:
+    gateway = FakeGateway(BASE_ROWS)
+
+    message = _run(handler, gateway, allowed=frozenset())
+
+    assert gateway.calls == []
+    texts = _texts(message)
+    assert len(texts) == 1
+    assert "TELEGRAM_ALLOWED_USER_IDS" in texts[0]
+    assert str(OWNER_ID) in texts[0]
+
+
+def test_unauthorized_invalid_report_argument_does_not_reveal_usage() -> None:
+    message = _run(bot.cmd_report, FakeGateway(BASE_ROWS), ["boh"], user_id=999)
+
+    assert _texts(message) == [bot.UNAUTHORIZED_TEXT]
+
+
+class BrokenMessage:
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    async def reply_text(self, text: str, **kwargs: Any) -> None:
+        self.attempts += 1
+        raise ConnectionError("https://api.telegram.org/botSEGRETO/sendMessage")
+
+
+@pytest.mark.parametrize(
+    ("handler", "args"),
+    [(bot.cmd_budget, []), (bot.cmd_report, []), (bot.cmd_report, ["boh"])],
+)
+def test_send_failures_never_escape_the_handler(handler: Any, args: list[str]) -> None:
+    message = BrokenMessage()
+
+    _run(handler, FakeGateway(BASE_ROWS), args, message=message)
+
+    assert message.attempts >= 1
+
+
+@pytest.mark.parametrize("handler", [bot.cmd_budget, bot.cmd_report])
+def test_rendering_and_splitting_run_in_the_worker_thread(
+    handler: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    threads: list[int] = []
+    real_split = bot.split_message
+
+    def recording_split(text: str, *args: Any, **kwargs: Any) -> list[str]:
+        threads.append(threading.get_ident())
+        return real_split(text, *args, **kwargs)
+
+    monkeypatch.setattr(bot, "split_message", recording_split)
+
+    message = _run(handler, FakeGateway(BASE_ROWS))
+
+    assert _texts(message)
+    assert threads
+    assert threading.get_ident() not in threads
