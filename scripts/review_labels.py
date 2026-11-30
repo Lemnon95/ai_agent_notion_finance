@@ -63,13 +63,19 @@ def _preview(args: argparse.Namespace) -> int:
     uncertain = len(candidates) - proposals
     print(f"Anteprima scritta in {out}")
     print(f"Righe candidate: {len(candidates)} (proposta: {proposals}, incerto: {uncertain})")
+    print('Compila a mano la colonna "approva" ("s" per approvare) prima di lanciare apply.')
     return 0
 
 
 def _apply(args: argparse.Namespace) -> int:
     path = Path(args.input)
-    rows = read_approved(path)
-    report = apply_approved(rows, NotionGateway(), confirm=bool(args.confirm))
+    try:
+        rows = read_approved(path)
+    except ValueError as exc:
+        print(f"CSV non valido: {exc}")
+        print("Nessuna scrittura.")
+        return 1
+    report = apply_approved(rows, NotionGateway(), confirm=bool(args.confirm), pause_seconds=0.4)
 
     if report.planned:
         print("Righe pianificate:")

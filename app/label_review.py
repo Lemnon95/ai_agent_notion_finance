@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import re
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,14 @@ CSV_HEADER = (
 )
 
 _APPROVAL_VALUES = {"s", "si", "sì", "y", "yes", "x"}
+_VALID_AFTER = (("Poker",), ("Apparamento",))
+
+_INCOME_DIRECTION = re.compile(
+    r"(?<!\w)(?:vint|vinc|preliev|prelevat|entrat|incass)\w*", re.IGNORECASE
+)
+_OUTCOME_DIRECTION = re.compile(
+    r"(?<!\w)(?:(?:deposit|ricaric|caricat|uscit)\w*|speso|spesa)(?!\w)", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,8 @@ class CategoryUpdater(Protocol):
         outcome: Sequence[str] | None,
         income: Sequence[str] | None,
         expected_last_edited_time: str,
+        expected_outcome: Sequence[str],
+        expected_income: Sequence[str],
     ) -> None: ...
 
 
@@ -110,7 +121,7 @@ def write_preview(rows: Sequence[ReviewRow], path: Path) -> None:
         for row in rows:
             writer.writerow(
                 [
-                    "s" if row.verdict == "proposta" else "",
+                    "",
                     row.verdict,
                     row.date.isoformat() if row.date else "",
                     row.side or "",
@@ -125,38 +136,73 @@ def write_preview(rows: Sequence[ReviewRow], path: Path) -> None:
 
 
 def read_approved(path: Path) -> list[ReviewRow]:
-    """Rilegge l'anteprima e restituisce solo le righe approvate con una proposta ``dopo``."""
-    approved: list[ReviewRow] = []
+    """
+    Rilegge l'anteprima e restituisce solo le righe approvate con una proposta ``dopo``.
+
+    Rifiuta con ``ValueError`` (citando i ``page_id`` coinvolti) un CSV incoerente, prima di
+    restituire qualunque riga: ``page_id`` duplicati in tutto il file e, fra le righe approvate
+    con ``dopo`` non vuoto, un ``lato`` diverso da ``outcome``/``income`` o un ``dopo`` che non
+    sia esattamente ``Poker`` o ``Apparamento``.
+    """
     with path.open("r", encoding="utf-8", newline="") as fh:
-        for raw in csv.DictReader(fh):
-            if not _is_approved(_field(raw, "approva")):
-                continue
-            after = _parse_list(_field(raw, "dopo"))
-            if not after:
-                continue
-            approved.append(
-                ReviewRow(
-                    page_id=_field(raw, "page_id"),
-                    last_edited_time=_field(raw, "last_edited_time"),
-                    date=_parse_date(_field(raw, "data")),
-                    name=_field(raw, "nome"),
-                    side=_parse_side(_field(raw, "lato")),
-                    before=_parse_list(_field(raw, "prima")),
-                    after=after,
-                    verdict=_parse_verdict(_field(raw, "esito")),
-                    reason=_field(raw, "motivo"),
-                )
+        raw_rows = list(csv.DictReader(fh))
+
+    page_ids = [_field(raw, "page_id") for raw in raw_rows]
+    duplicates = sorted({pid for pid in page_ids if pid and page_ids.count(pid) > 1})
+    if duplicates:
+        raise ValueError(
+            "page_id duplicati nel CSV: " + ", ".join(duplicates) + ". Nessuna riga applicata."
+        )
+
+    approved: list[ReviewRow] = []
+    invalid: list[str] = []
+    for raw in raw_rows:
+        if not _is_approved(_field(raw, "approva")):
+            continue
+        after = _parse_list(_field(raw, "dopo"))
+        if not after:
+            continue
+        page_id = _field(raw, "page_id")
+        side = _parse_side(_field(raw, "lato"))
+        if side is None:
+            invalid.append(f"{page_id} (lato={_field(raw, 'lato')!r})")
+            continue
+        if after not in _VALID_AFTER:
+            invalid.append(f"{page_id} (dopo={_field(raw, 'dopo')!r})")
+            continue
+        approved.append(
+            ReviewRow(
+                page_id=page_id,
+                last_edited_time=_field(raw, "last_edited_time"),
+                date=_parse_date(_field(raw, "data")),
+                name=_field(raw, "nome"),
+                side=side,
+                before=_parse_list(_field(raw, "prima")),
+                after=after,
+                verdict=_parse_verdict(_field(raw, "esito")),
+                reason=_field(raw, "motivo"),
             )
+        )
+    if invalid:
+        raise ValueError(
+            "Righe approvate incoerenti: " + "; ".join(invalid) + ". Nessuna scrittura."
+        )
     return approved
 
 
 def apply_approved(
-    rows: Sequence[ReviewRow], updater: CategoryUpdater, *, confirm: bool
+    rows: Sequence[ReviewRow],
+    updater: CategoryUpdater,
+    *,
+    confirm: bool,
+    pause_seconds: float = 0.0,
 ) -> ApplyReport:
     """
     Applica le righe con una proposta su un lato; senza ``confirm`` non chiama l'updater.
 
-    Un errore su una riga (pagina cambiata o valore non valido) non ferma le righe successive.
+    Un errore su una riga (pagina cambiata, valore non valido o errore dell'API) non ferma le
+    righe successive. Con ``confirm`` atteso, aspetta ``pause_seconds`` dopo ogni chiamata
+    all'updater per non superare i limiti di frequenza di Notion.
     """
     report = ApplyReport()
     for row in rows:
@@ -167,19 +213,27 @@ def apply_approved(
             continue
         outcome = list(row.after) if row.side == "outcome" else None
         income = list(row.after) if row.side == "income" else None
+        expected_outcome = list(row.before) if row.side == "outcome" else []
+        expected_income = list(row.before) if row.side == "income" else []
         try:
             updater.update_categories(
                 row.page_id,
                 outcome=outcome,
                 income=income,
                 expected_last_edited_time=row.last_edited_time,
+                expected_outcome=expected_outcome,
+                expected_income=expected_income,
             )
         except StalePageError:
             report.stale.append(row.page_id)
         except ValueError as exc:
             report.failed.append((row.page_id, str(exc)))
+        except Exception as exc:
+            report.failed.append((row.page_id, f"{type(exc).__name__}: {exc}"))
         else:
             report.updated.append(row.page_id)
+        if pause_seconds:
+            time.sleep(pause_seconds)
     return report
 
 
@@ -213,6 +267,14 @@ def _review_row(
     before = tx.outcome_categories if side == "outcome" else tx.income_categories
     if before == (label,):
         return None
+
+    income_direction = _INCOME_DIRECTION.search(_normalize(tx.name)) is not None
+    outcome_direction = _OUTCOME_DIRECTION.search(_normalize(tx.name)) is not None
+    if income_direction and outcome_direction:
+        return _row(tx, side, before, (), "incerto", "nome con parole di entrata e uscita")
+    opposite = income_direction if side == "outcome" else outcome_direction
+    if opposite:
+        return _row(tx, side, before, (), "incerto", "nome che indica la direzione opposta al lato")
 
     allowed = taxonomy.outcome_categories if side == "outcome" else taxonomy.income_categories
     if label not in allowed:

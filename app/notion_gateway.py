@@ -359,16 +359,24 @@ class NotionGateway:
         outcome: Sequence[str] | None,
         income: Sequence[str] | None,
         expected_last_edited_time: str,
+        expected_outcome: Sequence[str],
+        expected_income: Sequence[str],
     ) -> None:
         """
         Sostituisce le categorie `Outcome` o `Income` di una pagina esistente.
 
         Esattamente uno fra `outcome` e `income` deve essere non vuoto (regola XOR); il lato
         vuoto viene impostato a `[]`, cosi le vecchie categorie vengono rimosse. Prima di
-        scrivere controlla che la pagina non sia archiviata o nel cestino e che il suo
-        `last_edited_time` coincida con `expected_last_edited_time`, cioe con l'anteprima
-        approvata; altrimenti solleva `StalePageError` senza modificare nulla.
+        scrivere controlla che la pagina non sia archiviata o nel cestino, che il suo
+        `last_edited_time` coincida con `expected_last_edited_time` e che le categorie correnti
+        risolte coincidano (stessa sequenza) con `expected_outcome` e `expected_income`, cioe con
+        l'anteprima approvata; altrimenti solleva `StalePageError` senza modificare nulla. Un
+        `expected_last_edited_time` vuoto o di soli spazi solleva `ValueError` prima di qualunque
+        chiamata.
         """
+        if not expected_last_edited_time.strip():
+            raise ValueError("expected_last_edited_time non puo essere vuoto")
+
         has_outcome = bool(outcome)
         has_income = bool(income)
         if has_outcome == has_income:
@@ -387,6 +395,13 @@ class NotionGateway:
                 f"La pagina {page_id} e cambiata dopo l'anteprima "
                 f"({current.get('last_edited_time')!r} != {expected_last_edited_time!r})"
             )
+        current_outcome, current_income = self._current_category_titles(current, page_id)
+        if current_outcome != list(expected_outcome) or current_income != list(expected_income):
+            raise StalePageError(
+                f"Le categorie della pagina {page_id} sono cambiate dopo l'anteprima "
+                f"(Outcome {current_outcome!r} != {list(expected_outcome)!r}, "
+                f"Income {current_income!r} != {list(expected_income)!r})"
+            )
 
         self.client.pages.update(
             page_id=page_id,
@@ -395,6 +410,26 @@ class NotionGateway:
                 "Income": {"relation": income_ids},
             },
         )
+
+    def _current_category_titles(
+        self, page: dict[str, Any], page_id: str
+    ) -> tuple[list[str], list[str]]:
+        """Titoli correnti delle relation `Outcome` e `Income`; id non risolti sono stale."""
+        props = cast(dict[str, Any], page.get("properties", {}))
+        titles_by_prop: dict[str, list[str]] = {}
+        for prop_name in ("Outcome", "Income"):
+            rel = cast(
+                list[dict[str, Any]],
+                cast(dict[str, Any], props.get(prop_name) or {}).get("relation") or [],
+            )
+            ids = [cast(str, r["id"]) for r in rel if r.get("id")]
+            titles, missing = self._relation_titles(prop_name, ids)
+            if missing:
+                raise StalePageError(
+                    f"La pagina {page_id} ha relation {prop_name} non risolte: {missing}"
+                )
+            titles_by_prop[prop_name] = titles
+        return titles_by_prop["Outcome"], titles_by_prop["Income"]
 
     def archive_page(self, url: str) -> None:
         """Sposta nel cestino di Notion la pagina indicata (recuperabile da Notion)."""
