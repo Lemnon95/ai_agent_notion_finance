@@ -4,6 +4,9 @@ Questo repository e un bot Telegram per registrare spese personali in Notion usa
 Leggi anche [`AGENTS.md`](AGENTS.md) e [`docs/AI_PROJECT_CONTEXT.md`](docs/AI_PROJECT_CONTEXT.md):
 sono la documentazione operativa condivisa per agenti AI.
 
+**Per riprendere il lavoro parti da [`docs/CHECKPOINT.md`](docs/CHECKPOINT.md)** (stato, prossimi
+passi, cosa aspetta l'utente) e aggiornalo a fine sessione.
+
 ## Priorita
 
 - Mantieni il comportamento utente in italiano.
@@ -56,5 +59,12 @@ sono i valori ammessi a runtime.
 - Hosting: studio di fattibilita del 2026-11-11 in `docs/hosting-feasibility.md`. Scelta AWS Lambda
   (webhook), non implementata; il pacchetto supera i 250 MB per colpa di litellm. Leggilo prima di
   toccare deploy o webhook.
-- FinanceGuardian (regole di budget, report, consigli AI, Mini App): visione concordata il
-  2026-11-27, non implementata, con domande aperte. Vedi `docs/financeguardian-design.md`.
+- FinanceGuardian (regole di budget, report, consigli AI, Mini App): design concordato il
+  2026-11-27 e rivisto il 2026-11-30 (budget dalla property Notion `Budget`, buste virtuali,
+  categorie `Poker`/`Apparamento`). Implementata solo la lettura
+  `NotionGateway.query_transactions`. Vedi `docs/financeguardian-design.md`.
+- Principio: l'LLM etichetta le transazioni al salvataggio; il motore di analisi legge solo le
+  etichette salvate e non chiama mai l'LLM.
+- Abitudini reali di registrazione dell'utente e osservazioni sui dati: file locale non committato
+  `docs/private/user-finance-context.md` (gitignored). Dettagli personali vanno li, non nei file
+  committati.

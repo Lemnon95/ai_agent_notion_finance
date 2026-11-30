@@ -99,7 +99,11 @@ Responsabile di:
 - verificare tipi minimi con `verify_schema()`;
 - leggere titoli dai database relazionati con `read_taxonomy()`;
 - risolvere relation per titolo esatto;
-- creare pagine Notion con `save_transaction()`.
+- creare pagine Notion con `save_transaction()`;
+- leggere le transazioni di un periodo con `query_transactions(start, end)` (sola lettura,
+  paginata, ordinata per `Date` e creazione; restituisce `StoredTx` con `Decimal`, date locali
+  `Europe/Rome`, titoli delle relation e id non risolti in `unresolved_relations`). Base del futuro
+  motore FinanceGuardian.
 
 Schema minimo richiesto nel DB principale:
 
@@ -150,6 +154,8 @@ Contratto validato:
 
 - `ExtractedTx`: output LLM normalizzato e validato.
 - `NotionTx`: payload applicativo pronto per il gateway.
+- `StoredTx`: dataclass frozen per le righe *lette* da Notion, senza validazione (campi mancanti
+  = `None`). Destinato a spostarsi in `app/analysis/` quando nasce il motore.
 
 Regole:
 

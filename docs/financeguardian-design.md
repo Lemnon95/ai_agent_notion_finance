@@ -1,7 +1,8 @@
 # FinanceGuardian: Budget, Regole E Analisi Nel Bot
 
 **Data:** 2026-11-27
-**Stato:** visione concordata, **non implementata**. Restano domande aperte (sotto) da chiudere
+**Stato:** visione concordata, **non implementata** (lettura transazioni gia presente:
+`NotionGateway.query_transactions`). Restano domande aperte (sotto) da chiudere
 prima di scrivere il motore.
 
 ## Origine
@@ -160,15 +161,22 @@ limit = 2
 
 ### Regole Iniziali Dell'Utente
 
-| Regola | Limite | Periodo |
-|---|---:|---|
-| Cibo fuori casa | 150 € | mensile |
-| Delivery | 2 ordini | mensile |
-| Casa e abbigliamento | 150 € | mensile |
-| AI e abbonamenti discrezionali (escluso piano telefonico) | 70 € | mensile |
-| Crediti DeepSeek | 10 € | mensile |
-| Barbiere | 40 € e 2 appuntamenti | mensile |
-| Risparmio personale | minimo 420 € | mensile |
+Rivista il 2026-11-30: niente regole su piu categorie. Ogni limite in euro e il `Budget` di una
+categoria Notion; il TOML aggiunge solo conteggi, tag ed esclusioni.
+
+| Regola | Limite | Periodo | Dove |
+|---|---:|---|---|
+| Cibo fuori casa (`Eating Out and Takeway`) | 150 € | mensile | `Budget` Notion |
+| Delivery | 2 ordini | mensile | TOML, tag |
+| `Casa` | da impostare | mensile | `Budget` Notion |
+| `Vestiario` | da impostare | mensile | `Budget` Notion |
+| AI e abbonamenti (`Subscriptions`, escluso piano telefonico) | 70 € | mensile | `Budget` Notion + tag di esclusione nel TOML |
+| Crediti DeepSeek | 10 € | mensile | TOML, tag |
+| Barbiere | 40 € e 2 appuntamenti | mensile | `Budget` Notion + `count_limit` nel TOML |
+| Risparmio personale | minimo 420 € | mensile | `Budget` Notion (obiettivo) |
+
+L'iniziale "Casa e abbigliamento 150 €" combinato era un requisito sbagliato: sostituito da due
+budget separati su `Casa` e `Vestiario`.
 
 Obiettivo annuale: accantonare almeno 5.000 €.
 
@@ -195,8 +203,8 @@ Uscite lorde 3.540,00 = trasferimenti 1.800,00 + spese effettive 1.650,00
 Entrate lorde 3.700,00 = trasferimenti 1.800,00 + entrate effettive 1.900,00
 ```
 
-Esito atteso delle regole sullo stesso mese inventato: cibo fuori 180,00/150 ❌, casa e
-abbigliamento 120,00/150 ✅, delivery 3/2 ❌, AI e abbonamenti 55,00/70 ✅, DeepSeek 12,00/10 ❌,
+Esito atteso delle regole sullo stesso mese inventato: cibo fuori 180,00/150 ❌, casa
+80,00/100 ✅, vestiario 45,00/50 ⚠️, delivery 3/2 ❌, AI e abbonamenti 55,00/70 ✅, DeepSeek 12,00/10 ❌,
 barbiere 1/2 visite ✅ (20,00/40 ✅), rettifica 40,00 ⚠️. La fixture deve mescolare regole
 rispettate e violate, trasferimenti a due righe e transazioni con piu categorie.
 
@@ -205,17 +213,148 @@ fixture in `tests/fixtures/` sono sintetiche. L'utente ha un'analisi reale di no
 riconcilia; puo servire a verificare a mano l'output di `scripts/month_check.py`, ma resta fuori
 dal repo.
 
+## Decisioni Del 2026-11-30
+
+- **Classificazione fine: entrambe.** Nuove categorie Notion dove la distinzione serve davvero
+  (l'LLM le usera gia in scrittura), piu tag a parole chiave sul `Name` in configurazione come
+  rete di sicurezza e per i movimenti passati. Da definire quali categorie creare.
+- **Risparmio: flusso mensile dei risparmi liberi** (sostituisce la "misura netta sui conti di
+  risparmio" decisa prima nella stessa giornata). Vedi "Accantonamenti (Buste Virtuali)".
+- **Poker: categoria Notion `Poker`** (in `Outcome` e in `Income`), che sostituisce la prima idea
+  delle parole chiave. Principio generale: **l'LLM classifica al salvataggio, il motore legge le
+  etichette**. L'LLM sceglie gia le categorie dalla tassonomia Notion, quindi riconosce bene casi
+  eterogenei (depositi e prelievi dai siti, tornei) senza regole fragili; il motore resta
+  deterministico perche legge solo la categoria salvata. Nessuna classificazione LLM durante il
+  report (non ripetibile, costosa, dipende dalla disponibilita del modello). Deposito su un sito =
+  `Outcome = Poker`, prelievo/vincita = `Income = Poker`; le serate tra amici possono restare `Fun`
+  a scelta dell'utente. Le parole chiave (nomi dei siti) servono solo da controllo: una riga
+  sospetta senza `Poker` compare nel report come "probabile poker non etichettato". Le righe
+  storiche si etichettano una volta con uno script: l'LLM propone, l'utente rivede, poi si scrive.
+- **Rettifiche: categoria Notion `Apparamento`** (in `Outcome` e in `Income`), stesso schema del
+  poker: l'LLM la sceglie al salvataggio, il motore la mappa sul tipo `adjustment` (fuori da
+  budget e spese effettive) e il report mostra il totale del mese come indicatore di precisione
+  del tracciamento. "Apparamento" e il termine che l'utente usa per allineare Notion al saldo
+  reale di un conto: e senza causale per definizione. Le righe storiche si correggono con lo
+  stesso script di revisione del poker (eccezioni note nel file locale, vedi sotto).
+- **Righe senza data**: compaiono nel report come anomalia, mai scartate in silenzio.
+- **Budget per categoria dalla property Notion `Budget`** (proposta dell'utente, da dettagliare):
+  vedi sotto.
+
+### Budget Gia Presenti In Notion (Rilevato Il 2026-11-30)
+
+Il DB `Outcome` ha gia: `Budget` (number, euro), `Spent This Month` (rollup sulle transazioni del
+mese corrente), `Budget Label` e `Label` (formule di visualizzazione). Il DB `Income` non ha
+`Budget`.
+
+`Budget` e valorizzato solo su alcune categorie; l'elenco aggiornato si legge da Notion.
+
+Conseguenze:
+
+- Una categoria con `Budget` diventa una regola `spending_limit` mensile, senza duplicarla nel TOML:
+  il limite si cambia da Notion, coerente con "la tassonomia viene da Notion".
+- `Spent This Month` copre solo il mese corrente e dipende da una formula Notion: non si usa per i
+  calcoli (stessa decisione del DB `Months`), al massimo come controllo incrociato.
+- Le categorie e il conto `Risparmio` (e altre categorie di risparmio storiche) sono il **vecchio
+  sistema** e non si usano piu. Il loro `Budget` non viene valutato; l'obiettivo di risparmio
+  segue il modello delle buste. Le righe storiche `Income = Risparmio` senza `Account` vanno
+  riconosciute come tipo a parte (legacy), non come entrate.
+- I budget delle macro-categorie (`Wants`, `Needs`) **non vengono valutati** (decisione utente):
+  il TOML elenca le categorie da ignorare.
+- Il TOML resta per cio che una property per categoria non esprime: `count_limit`, filtri per tag
+  (delivery, DeepSeek), esclusioni, parole chiave di classificazione.
+
+## Accantonamenti (Buste Virtuali)
+
+Concordato il 2026-11-30, rivisto con una revisione indipendente. Non implementato.
+
+### Situazione
+
+L'utente tiene quasi tutta la liquidita su un conto centrale e ne divide mentalmente il saldo in
+risparmi liberi, bankroll poker e accantonamenti (spese ricorrenti con quota mensile e, di solito,
+una scadenza). Oggi la ripartizione e testo libero in una pagina Notion riconciliata a mano.
+Dettagli reali (conti, buste, pagina Notion) nel file locale non committato
+[`docs/private/user-finance-context.md`](private/user-finance-context.md).
+
+### Modello
+
+Una **busta** e una parte virtuale del saldo. Nuovo DB Notion `Accantonamenti`:
+
+| Property | Tipo | Note |
+|---|---|---|
+| `Name` | title | |
+| `Tipo` | select: `accantonamento` / `bankroll` | il bankroll poker sta nello stesso DB |
+| `Saldo iniziale` | number € | valore al ribasamento |
+| `Data saldo iniziale` | date | data del ribasamento |
+| `Importo previsto` | number €, opzionale | spesa attesa alla scadenza |
+| `Scadenza` | date, opzionale | |
+| `Periodicita (mesi)` | number, opzionale | es. 12; al ribasamento Scadenza += Periodicita |
+| `Quota manuale` | number €, opzionale | solo per buste senza scadenza (condominio) |
+| `Quota mensile` | formula | solo visualizzazione, vedi sotto |
+| `Parole chiave` | text | abbinate al `Name` delle transazioni, a parole intere |
+| `Attivo` | checkbox | |
+
+**Quote:** non si registrano come transazioni. Il motore matura una quota per ogni mese
+successivo al mese di `Data saldo iniziale`, fino al mese di `Scadenza` incluso, poi si ferma e
+segnala la busta "da ribasare". La quota e fissa per ciclo:
+
+```
+quota = Quota manuale, se Scadenza e vuota
+quota = max(0, ceil((Importo previsto − Saldo iniziale) / mesi(Data saldo iniziale → Scadenza)))
+```
+
+La formula Notion mostra lo stesso valore, ma il motore lo ricalcola nel codice e non legge le
+formule (stessa regola di `Spent This Month`). Una formula che ricalcolasse ogni mese sul saldo
+attuale sarebbe circolare e instabile: scartata.
+
+**Pagamenti:** restano transazioni normali (`Outcome`, conto da cui si paga). Una riga collegata a
+una busta (parole chiave, o in futuro una relation facoltativa `Accantonamento` come correzione
+manuale) ha tipo `sinking`: compare nel report, non pesa su budget di categoria ne sul risparmio,
+riduce la busta. Una riga `Income` collegata (rimborso) la aumenta. Se la busta non basta va in
+negativo e il report la segnala "scoperta": niente righe divise in due tipi (invariante 1).
+
+**Saldo busta** = Saldo iniziale + quote maturate − pagamenti collegati con data ≥ Data saldo
+iniziale.
+
+**Ribasamento:** unica operazione di ciclo di vita. Saldo iniziale := saldo calcolato oggi, Data
+:= oggi, eventuale nuova Scadenza/Importo. Serve dopo il pagamento a scadenza, per cambiare quota,
+correggere un errore, spostare soldi tra buste o ricaricare il bankroll. Lo storico sta nella
+cronologia delle pagine Notion; nessun DB di movimenti tra buste.
+
+**Bankroll poker:** busta di `Tipo = bankroll`, senza quota ne scadenza. Saldo = Saldo iniziale +
+righe con `Income = Poker` − righe con `Outcome = Poker`, dal ribasamento. Il saldo sui siti non e
+tracciato in Notion: il bankroll misura la parte sui conti.
+
+### Risparmio Libero
+
+- **Flusso del mese** (obiettivo 420 €) = entrate effettive − spese effettive − somma delle quote
+  maturate nel mese. Esclusi: trasferimenti, righe `poker`, righe `sinking`, legacy.
+- Gli interessi del conto centrale sono entrate effettive e vanno ai liberi.
+- Lo stipendio conta nel mese in cui arriva, per scelta dell'utente.
+- Le riallocazioni (ribasamenti che spostano soldi tra buste e liberi) compaiono in una riga
+  separata del report e non entrano nei 420 €.
+- **Stock dei liberi** = liquidita reale totale − bankroll − buste. Non si memorizza. Il controllo
+  di quadratura e sulla liquidita di **tutti** i conti (non solo quello centrale, per i soldi in
+  transito verso i conti di spesa): stock dei liberi ≥ 0 e variazione reale tra due istantanee ≈ flusso calcolato.
+
+### Rinviato
+
+- Relation `Accantonamento` compilata dall'LLM: rischio di collegamenti sbagliati, tocca
+  `app/llm.py`. Prima parole chiave.
+- Comando `/accantonamenti`: dopo che `scripts/month_check.py` ha verificato il modello sui dati
+  reali.
+
+### Dati Osservati
+
+Le osservazioni sui dati reali (come sono registrati poker, apparamenti, interessi, righe legacy,
+anomalie) sono nel file locale non committato [`docs/private/user-finance-context.md`](private/user-finance-context.md).
+
 ## Domande Aperte
 
-Da chiudere prima del task 2 del piano (le prime tre bloccano la classificazione delle righe):
-
-1. **Classificazione fine**: tag a parole chiave in configurazione, nuove categorie in Notion
-   (es. `Delivery`, `Barbiere`, `AI Services`), o entrambe? Le categorie Notion verrebbero gia
-   usate dal bot via LLM in scrittura.
-2. **Risparmio**: quali conti sono "di risparmio" (`Risparmio`? `Trade Republic`?). I 420 €/mese
-   sono l'entrata netta su quei conti nel mese (entrate − prelievi)?
-3. **Poker e rettifiche**: come sono registrati oggi in Notion? Conto dedicato, categoria, o solo
-   il `Name`?
+1. **Categorie Notion nuove**: `Barbiere`, `Casa`, `Vestiario` e `Subscriptions` esistono gia;
+   resta da capire se servono altre categorie. Non blocca il task 2: i tag coprono intanto le
+   stesse distinzioni.
+2. **Conti di risparmio**: superata dal modello delle buste (2026-11-30).
+3. **Poker e rettifiche**: risolte con le categorie `Poker` e `Apparamento` (2026-11-30).
 4. **Rimborsi**: riducono la spesa della categoria originale, o restano entrate (comportamento
    attuale dopo il commit `2913469`)?
 5. **Hosting**: riaprire ora la scelta Lambda o rimandarla a quando servono notifiche programmate

@@ -4,6 +4,9 @@ Queste note valgono per tutto il repository e servono a orientare strumenti come
 Claude Code o agenti simili. Per una spiegazione piu ampia del progetto leggi anche
 [`docs/AI_PROJECT_CONTEXT.md`](docs/AI_PROJECT_CONTEXT.md).
 
+**Per riprendere il lavoro in corso** leggi prima [`docs/CHECKPOINT.md`](docs/CHECKPOINT.md):
+stato attuale, prossimi passi e cose in attesa dall'utente. Aggiornalo a fine sessione.
+
 ## Scopo Del Progetto
 
 `ai_agent_notion_finance` e un bot Telegram Python che registra spese personali in un database
@@ -31,13 +34,20 @@ Stack principale:
 - `app/idempotency.py`: cache TTL in-memory per evitare duplicati immediati.
 - `app/observability.py`: helper di logging strutturato.
 - `app/llm.py`: prompt runtime, JSON schema dinamico e chiamata LiteLLM.
-- `app/models.py`: modelli Pydantic e validazioni di transazione.
-- `app/notion_gateway.py`: lettura schema/tassonomia Notion e creazione pagine.
+- `app/models.py`: modelli Pydantic e validazioni di transazione; `StoredTx` (riga letta da
+  Notion, da spostare in `app/analysis/`).
+- `app/notion_gateway.py`: lettura schema/tassonomia Notion, creazione pagine e lettura delle
+  transazioni di un periodo (`query_transactions`).
 - `app/taxonomy.py`: singleton mutabile con account/categorie lette da Notion.
 - `app/normalizer.py`: normalizzazione tollerante di account/categorie e regola XOR.
 - `app/ux.py`: formattazione della risposta Telegram.
 - `app/model_lifecycle.py`: legge `shutdown_date` del modello OpenAI e prepara l'avviso.
-- `docs/notion-schema.md`: schema Notion umano e regole di trasferimento.
+- `docs/notion-schema.md`: schema Notion, property dei DB categorie (`Budget`), categorie con
+  significato per il motore (`Poker`, `Apparamento`, legacy `Risparmio`).
+- `docs/private/` (gitignored, solo locale): abitudini finanziarie reali dell'utente e osservazioni
+  sui dati. Dettagli personali vanno li, mai nei file committati.
+- `docs/financeguardian-design.md`: design del motore di budget (decisioni e domande aperte).
+- `docs/CHECKPOINT.md`: stato del lavoro e prossimi passi.
 - `scripts/*.py`: diagnostica, smoke test LLM e dump tassonomia.
 
 ## Flusso Runtime
@@ -162,9 +172,16 @@ deploy, webhook o stato persistente.
 
 Il 2026-11-27 e stata concordata un'estensione del bot: motore deterministico di regole di budget
 che legge le transazioni da Notion, feedback dopo ogni spesa, comandi `/budget` e `/report`, poi
-consigli AI e una Telegram Mini App. **Non ancora implementato**; ci sono domande aperte.
-Decisioni, proposte e piano in [`docs/financeguardian-design.md`](docs/financeguardian-design.md):
-leggilo prima di lavorare su budget, regole, report o analisi.
+consigli AI e una Telegram Mini App. Il 2026-11-30 il design e stato rivisto: limiti di spesa
+dalla property `Budget` delle categorie Notion, buste virtuali per accantonamenti e bankroll
+poker, categorie `Poker` e `Apparamento` etichettate dall'LLM al salvataggio. Implementato finora
+solo `NotionGateway.query_transactions`. Decisioni, proposte e piano in
+[`docs/financeguardian-design.md`](docs/financeguardian-design.md): leggilo prima di lavorare su
+budget, regole, report o analisi.
+
+Principio di architettura: **l'LLM classifica al salvataggio, il motore legge le etichette**. Il
+codice di `app/analysis/` (quando esistera) resta puro: niente I/O, niente LLM, `Decimal`, stesso
+input → stesso output.
 
 ## Rischi E Gotcha
 
@@ -173,3 +190,9 @@ leggilo prima di lavorare su budget, regole, report o analisi.
 - Il prompt effettivo e generato in `app/llm.py`, non esiste un file template.
 - Gli smoke test chiamano Notion e LLM, quindi richiedono credenziali e possono consumare quota API.
 - Il bot vero (`make bot`/`make bot-env`) puo scrivere nuove pagine Notion.
+- Il bot carica la tassonomia all'avvio: categorie aggiunte in Notion richiedono un riavvio.
+- Niente importi finanziari reali ne abitudini personali in documenti, fixture o commit: solo
+  numeri inventati; il contesto reale sta in `docs/private/`.
+- Per analizzare i dati reali si puo leggere Notion con `NotionGateway` da uno snippet lanciato con
+  `.venv/bin/python` dalla root (carica `.env` da solo). Scritture in Notion solo su richiesta
+  esplicita dell'utente.

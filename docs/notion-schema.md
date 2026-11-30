@@ -65,6 +65,35 @@ Esempi di categorie reali:
 
 Il bot salva una sola categoria income.
 
+## Property Dei DB Categorie (Rilevate Il 2026-11-30)
+
+DB `Outcome`:
+
+- `Name`: `title` (valore della tassonomia)
+- `Budget`: `number`, euro. Limite mensile della categoria per FinanceGuardian. Oggi valorizzato
+  solo su alcune categorie; le macro `Wants`/`Needs` vengono ignorate dal motore e le categorie del
+  vecchio sistema di risparmio sono legacy.
+- `Spent This Month`: `rollup` (somma di una formula sulle transazioni del mese corrente)
+- `Budget Label`, `Label`: `formula`, solo visualizzazione in Notion
+- `Transactions`: `relation` inversa verso il DB principale
+
+DB `Income`: `Name`, `Spent This Month`, `Label`, `Transactions`. Nessun `Budget`.
+
+Il motore non usa ne rollup ne formule Notion per i calcoli: ricalcola tutto dalle transazioni.
+
+## Categorie Con Significato Per Il Motore
+
+- `Poker` (in `Outcome` e `Income`, dal 2026-11-30): depositi sui siti e tornei in uscita,
+  prelievi e vincite in entrata. Tipo `poker` nel ledger; muove la busta bankroll.
+- `Apparamento` (in `Outcome` e `Income`, dal 2026-11-30): rettifica che allinea Notion al saldo
+  reale di un conto, senza causale. Tipo `adjustment` nel ledger.
+- `Risparmio` (account e categorie) e altre categorie di risparmio storiche: vecchio sistema, non
+  piu usato; righe spesso senza `Account`. Tipo `legacy` nel ledger.
+
+Le categorie si scelgono al salvataggio (LLM); il motore legge solo le etichette salvate. Come
+l'utente registra davvero questi casi e la qualita dei dati storici sono nel file locale non
+committato [`docs/private/user-finance-context.md`](private/user-finance-context.md).
+
 ## Trasferimenti
 
 Notion rappresenta spesso un trasferimento tra account con due righe nello stesso database:
@@ -86,4 +115,5 @@ ambigue crea una singola riga o passa al parser LLM.
 - Se si rinominano property Notion, aggiornare `app/notion_gateway.py`.
 - Se si aggiungono categorie, aggiornare eventualmente prompt e normalizzatore solo per migliorare
   il mapping; la validazione deve continuare a dipendere dalla tassonomia runtime.
-- `Risparmio Car` non e una categoria attuale: usare `Risparmio`.
+- `Risparmio Car` non e una categoria attuale. `Risparmio` stesso e legacy: i nuovi accantonamenti
+  seguono il modello delle buste (vedi `financeguardian-design.md`).
