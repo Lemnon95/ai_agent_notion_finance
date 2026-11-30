@@ -134,7 +134,14 @@ Note:
 - `legacy` e `transfer` hanno lo stesso effetto sui totali (fuori da spese ed entrate effettive):
   la distinzione serve solo al report.
 - Un trasferimento a una sola gamba (nessuna riga opposta con stesso importo, data ±1 giorno e
-  stessa categoria) resta `transfer` ma compare tra le anomalie.
+  stessa categoria) resta `transfer` ma compare tra le anomalie. L'abbinamento e uno a uno e greedy
+  in ordine di data: corretto con una sola categoria di trasferimento per riga (oggi `Prelievo`);
+  con piu categorie di trasferimento sulla stessa riga potrebbe lasciare scoperte coppie valide
+  (limite noto, review del 2026-11-30).
+- Importi mancanti, non positivi o non finiti → `unclassified` con anomalia, fuori dai totali.
+  Ogni riga e arrotondata al centesimo prima di sommare. Righe `legacy` senza account non sono
+  anomalia (il vecchio sistema non aveva account); righe senza data restano nel registro con
+  anomalia ma fuori dai totali.
 - Relation non risolte (`StoredTx.unresolved_relations`): il tipo si calcola sui titoli risolti e la
   riga compare tra le anomalie.
 - Nessun account: il tipo si calcola normalmente, la riga compare tra le anomalie.
