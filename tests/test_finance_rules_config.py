@@ -1,0 +1,158 @@
+"""Passo 5b: configurazione delle regole dal TOML (valori inventati)."""
+
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from app.finance_rules import load_finance_rules
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "config" / "finance_rules.example.toml"
+
+FULL = """
+[classification]
+transfer_categories      = ["Prelievo"]
+legacy_categories        = ["Risparmio"]
+legacy_accounts          = ["Risparmio"]
+ignore_budget_categories = ["Wants", "Needs", "Savings"]
+
+[tags]
+delivery       = ["glovo", "just eat"]
+deepseek       = ["deepseek"]
+piano_telefono = ["operatore telefonico"]
+
+[checks]
+poker_hints    = ["sito poker"]
+review_exclude = ["corso"]
+
+[savings]
+monthly_goal = "300.00"
+annual_goal  = "3600.00"
+
+[[rules]]
+id = "delivery"
+name = "Delivery"
+type = "count_limit"
+filter = { tags_any = ["delivery"] }
+limit = 3
+
+[[rules]]
+id = "deepseek"
+name = "Crediti DeepSeek"
+type = "spending_limit"
+filter = { tags_any = ["deepseek"] }
+limit = "15.00"
+
+[[rules]]
+id = "barbiere-visite"
+name = "Barbiere (visite)"
+type = "count_limit"
+filter = { categories_any = ["Barbiere"] }
+limit = 2
+enabled = false
+
+[[budget_exclusions]]
+category = "Subscriptions"
+tags_any = ["piano_telefono"]
+"""
+
+
+def _write(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "rules.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_full_config_is_parsed(tmp_path: Path) -> None:
+    rules = load_finance_rules(_write(tmp_path, FULL))
+
+    assert rules.ledger.transfer_categories == frozenset({"Prelievo"})
+    assert rules.ledger.legacy_categories == frozenset({"Risparmio"})
+    assert rules.ledger.legacy_accounts == frozenset({"Risparmio"})
+    assert rules.ignore_budget_categories == frozenset({"Wants", "Needs", "Savings"})
+    assert rules.tags["delivery"] == ("glovo", "just eat")
+    assert rules.poker_hints == ("sito poker",)
+    assert rules.review_exclude == ("corso",)
+    assert rules.budget_exclusions[0].category == "Subscriptions"
+    assert rules.budget_exclusions[0].tags_any == frozenset({"piano_telefono"})
+
+    by_id = {r.id: r for r in rules.rules}
+    assert by_id["delivery"].type == "count_limit"
+    assert by_id["delivery"].limit == Decimal("3")
+    assert by_id["delivery"].filter.tags_any == frozenset({"delivery"})
+    assert by_id["deepseek"].limit == Decimal("15.00")
+    assert by_id["barbiere-visite"].filter.categories_any == frozenset({"Barbiere"})
+    assert not by_id["barbiere-visite"].enabled
+    assert all(r.source == "toml" for r in rules.rules)
+
+
+def test_savings_goals_become_minimum_savings_rules(tmp_path: Path) -> None:
+    rules = load_finance_rules(_write(tmp_path, FULL))
+    by_id = {r.id: r for r in rules.rules}
+
+    month = by_id["savings:month"]
+    year = by_id["savings:year"]
+    assert (month.type, month.limit, month.period) == (
+        "minimum_savings",
+        Decimal("300.00"),
+        "month",
+    )
+    assert (year.type, year.limit, year.period) == ("minimum_savings", Decimal("3600.00"), "year")
+
+
+def test_minimal_config_uses_empty_defaults(tmp_path: Path) -> None:
+    rules = load_finance_rules(
+        _write(tmp_path, '[classification]\ntransfer_categories = ["Prelievo"]\n')
+    )
+
+    assert rules.ledger.transfer_categories == frozenset({"Prelievo"})
+    assert rules.ledger.legacy_categories == frozenset()
+    assert rules.tags == {}
+    assert rules.rules == ()
+    assert rules.budget_exclusions == ()
+
+
+def test_missing_file_points_to_the_example(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="finance_rules.example.toml"):
+        load_finance_rules(tmp_path / "missing.toml")
+
+
+@pytest.mark.parametrize(
+    ("snippet", "message"),
+    [
+        ('[[rules]]\nid = "x"\nname = "X"\ntype = "boh"\nlimit = 1\n', "type"),
+        ('[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1.5\n', "limit"),
+        ('[[rules]]\nid = "x"\nname = "X"\ntype = "spending_limit"\nlimit = "-3"\n', "limit"),
+        ('[[rules]]\nid = "x"\nname = "X"\ntype = "spending_limit"\nlimit = "abc"\n', "limit"),
+        (
+            '[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1\n'
+            'filter = { tags_any = ["inesistente"] }\n',
+            "inesistente",
+        ),
+        (
+            '[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1\n'
+            '[[rules]]\nid = "x"\nname = "Y"\ntype = "count_limit"\nlimit = 2\n',
+            "x",
+        ),
+        (
+            '[[rules]]\nid = "savings:month"\nname = "X"\ntype = "count_limit"\nlimit = 1\n',
+            "savings",
+        ),
+        ("[savings]\nmonthly_goal = 300.5\n", "monthly_goal"),
+        ('[[budget_exclusions]]\ncategory = "Subscriptions"\ntags_any = ["nessuno"]\n', "nessuno"),
+    ],
+)
+def test_invalid_config_is_rejected_with_a_clear_message(
+    tmp_path: Path, snippet: str, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        load_finance_rules(_write(tmp_path, snippet))
+
+
+def test_committed_example_is_valid_and_uses_invented_values() -> None:
+    rules = load_finance_rules(EXAMPLE)
+
+    assert rules.ledger.transfer_categories
+    assert {r.type for r in rules.rules} >= {"count_limit", "spending_limit", "minimum_savings"}
+    text = EXAMPLE.read_text(encoding="utf-8")
+    assert "inventat" in text.casefold()

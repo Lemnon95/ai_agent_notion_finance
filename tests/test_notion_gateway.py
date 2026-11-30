@@ -679,3 +679,35 @@ def test_update_categories_rejects_empty_expected_timestamp(
         )
 
     assert client.pages.updates == []
+
+
+# ---------- Budget delle categorie (passo 5) ----------
+
+
+def _budget_page(page_id: str, title: str, budget: Any) -> dict[str, Any]:
+    page = _page(page_id, title)
+    if budget is not ...:
+        page["properties"]["Budget"] = {"type": "number", "number": budget}
+    return page
+
+
+def test_read_category_budgets_reads_outcome_budget_as_decimal(monkeypatch: MonkeyPatch) -> None:
+    gateway, _ = _gateway(
+        monkeypatch,
+        pages={
+            "db-acc": [_page("acc-hype", "Hype")],
+            "db-out": [
+                _budget_page("o1", "Casa", 550),
+                _budget_page("o2", "Eating Out and Takeway", 150.5),
+                _budget_page("o3", "Fun", None),
+                _budget_page("o4", "Senza Property", ...),
+                _budget_page("o5", "  ", 99),
+            ],
+            "db-inc": [_page("inc-salary", "Salary")],
+        },
+    )
+
+    budgets = gateway.read_category_budgets()
+
+    assert budgets == {"Casa": Decimal("550"), "Eating Out and Takeway": Decimal("150.5")}
+    assert all(isinstance(v, Decimal) for v in budgets.values())
