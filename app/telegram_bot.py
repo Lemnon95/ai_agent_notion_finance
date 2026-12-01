@@ -90,18 +90,24 @@ async def cmd_annulla(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     service = cast(FinanceService, context.application.bot_data["finance_service"])
     chat_id = update.effective_chat.id if update.effective_chat else None
+    # Finche l'annullamento aspetta Notion, e dopo per le pagine annullate, nessuna riga di stato
+    # ancora in calcolo per questa chat va inviata: potrebbe contare la spesa annullata.
+    bot_data = context.application.bot_data
+    undoing = cast(set[int | None], bot_data.setdefault("undo_pending_chats", set()))
+    undone_urls = cast(set[str], bot_data.setdefault("undone_urls", set()))
+    undoing.add(chat_id)
     try:
         undone = await service.undo_last(chat_id)
+        undone_urls.update(saved.url for saved in undone)
     except Exception as e:
         log.exception("Errore durante /annulla: %s", e)
         await msg.reply_text("❌ Non sono riuscito ad annullare. Riprova o controlla su Notion.")
         return
+    finally:
+        undoing.discard(chat_id)
     if not undone:
         await msg.reply_text("ℹ️ Non c'è nessuna registrazione recente da annullare.")
         return
-    # Una riga di stato ancora in calcolo per queste pagine non va piu inviata.
-    undone_urls = cast(set[str], context.application.bot_data.setdefault("undone_urls", set()))
-    undone_urls.update(saved.url for saved in undone)
     await msg.reply_text(_format_undo_message(undone), parse_mode=ParseMode.MARKDOWN)
 
 
@@ -295,9 +301,16 @@ def _schedule_status_line(
     open_gateway = cast(
         Callable[[], ReportGateway], context.application.bot_data["report_gateway_factory"]
     )
-    undone_urls = cast(set[str], context.application.bot_data.setdefault("undone_urls", set()))
+    bot_data = context.application.bot_data
+    undone_urls = cast(set[str], bot_data.setdefault("undone_urls", set()))
+    undoing = cast(set[int | None], bot_data.setdefault("undo_pending_chats", set()))
+    chat_id = update.effective_chat.id if update.effective_chat else None
+
+    def still_valid() -> bool:
+        return result.saved[0].url not in undone_urls and chat_id not in undoing
+
     context.application.create_task(
-        _send_status_line(msg, open_gateway, result.saved[0], undone_urls), update=update
+        _send_status_line(msg, open_gateway, result.saved[0], still_valid), update=update
     )
 
 
@@ -305,13 +318,15 @@ async def _send_status_line(
     msg: Message,
     open_gateway: Callable[[], ReportGateway],
     saved: SavedTransaction,
-    undone_urls: set[str],
+    still_valid: Callable[[], bool],
 ) -> None:
     """
     Calcola e invia la riga di stato, senza mai propagare errori ne mandare messaggi di errore.
 
     ``load_finance_rules`` si legge dal namespace del modulo al momento della chiamata, cosi i test
-    possono sostituirlo. Nel log finisce solo il tipo dell'eccezione, mai il messaggio.
+    possono sostituirlo. Nel log finisce solo il tipo dell'eccezione, mai il messaggio. Prima di
+    ogni parte ``still_valid`` dice se la spesa e ancora valida (nessun /annulla in corso o
+    riuscito).
     """
 
     def on_error(exc: Exception) -> None:
@@ -329,12 +344,14 @@ async def _send_status_line(
     except Exception as exc:  # noqa: BLE001 - il calcolo non deve rompere nulla
         log.warning("Riga di stato non calcolata: %s", type(exc).__name__)
         return
-    # Spesa annullata con /annulla mentre lo stato era in calcolo: lo stato non e piu vero.
-    if text is None or saved.url in undone_urls:
+    if text is None:
         return
     try:
         # Citare il messaggio della spesa lega lo stato alla sua conferma anche se arriva tardi.
         for part in split_message(text):
+            # /annulla in corso o riuscito mentre lo stato era in calcolo: non e piu vero.
+            if not still_valid():
+                return
             await msg.reply_text(part, do_quote=True)
     except Exception as exc:  # noqa: BLE001 - nessun messaggio d'errore all'utente
         log.warning("Invio della riga di stato fallito: %s", type(exc).__name__)
