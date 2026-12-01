@@ -99,6 +99,9 @@ async def cmd_annulla(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not undone:
         await msg.reply_text("ℹ️ Non c'è nessuna registrazione recente da annullare.")
         return
+    # Una riga di stato ancora in calcolo per queste pagine non va piu inviata.
+    undone_urls = cast(set[str], context.application.bot_data.setdefault("undone_urls", set()))
+    undone_urls.update(saved.url for saved in undone)
     await msg.reply_text(_format_undo_message(undone), parse_mode=ParseMode.MARKDOWN)
 
 
@@ -150,6 +153,10 @@ def _refusal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str | None:
     """Messaggio di rifiuto se chi scrive non puo vedere i conti, altrimenti ``None``."""
     chat = update.effective_chat
     if chat is None or chat.type != "private":
+        return UNAUTHORIZED_TEXT
+    # Una chat Business e privata ma la vede anche l'altro partecipante: niente conti li.
+    message = update.effective_message
+    if message is not None and getattr(message, "business_connection_id", None):
         return UNAUTHORIZED_TEXT
     allowed = cast(
         frozenset[int], context.application.bot_data.get("allowed_user_ids", frozenset())
@@ -288,8 +295,9 @@ def _schedule_status_line(
     open_gateway = cast(
         Callable[[], ReportGateway], context.application.bot_data["report_gateway_factory"]
     )
+    undone_urls = cast(set[str], context.application.bot_data.setdefault("undone_urls", set()))
     context.application.create_task(
-        _send_status_line(msg, open_gateway, result.saved[0]), update=update
+        _send_status_line(msg, open_gateway, result.saved[0], undone_urls), update=update
     )
 
 
@@ -297,6 +305,7 @@ async def _send_status_line(
     msg: Message,
     open_gateway: Callable[[], ReportGateway],
     saved: SavedTransaction,
+    undone_urls: set[str],
 ) -> None:
     """
     Calcola e invia la riga di stato, senza mai propagare errori ne mandare messaggi di errore.
@@ -320,10 +329,13 @@ async def _send_status_line(
     except Exception as exc:  # noqa: BLE001 - il calcolo non deve rompere nulla
         log.warning("Riga di stato non calcolata: %s", type(exc).__name__)
         return
-    if text is None:
+    # Spesa annullata con /annulla mentre lo stato era in calcolo: lo stato non e piu vero.
+    if text is None or saved.url in undone_urls:
         return
     try:
-        await msg.reply_text(text)
+        # Citare il messaggio della spesa lega lo stato alla sua conferma anche se arriva tardi.
+        for part in split_message(text):
+            await msg.reply_text(part, do_quote=True)
     except Exception as exc:  # noqa: BLE001 - nessun messaggio d'errore all'utente
         log.warning("Invio della riga di stato fallito: %s", type(exc).__name__)
 

@@ -75,10 +75,11 @@ def status_results(
 
     ``rows`` sono le righe lette da Notion: se non contengono gia la pagina salvata, ``row`` viene
     aggiunta al calcolo; se invece c'e gia (id confrontati senza trattini e in minuscolo) si usa la
-    riga letta e non si conta due volte. Restano solo le righe datate nel mese. Il periodo si
-    chiude all'ultimo giorno del mese e ``today`` coincide con esso: i limiti mensili riguardano
-    comunque il mese della spesa, anche se la spesa e avvenuta prima. Riga senza data o nessuna
-    regola toccata danno una tupla vuota.
+    riga letta, sia per scegliere le regole sia per i valori, e non si conta due volte. Restano
+    solo le righe datate nel mese. Il periodo si chiude all'ultimo giorno del mese e ``today``
+    coincide con esso: i limiti mensili riguardano comunque il mese della spesa, anche se la spesa
+    e avvenuta prima. Riga senza data (o letta fuori dal mese) o nessuna regola toccata danno una
+    tupla vuota.
     """
     if row.date is None:
         return ()
@@ -86,16 +87,24 @@ def status_results(
     start = dt.date(year, month, 1)
     end = dt.date(year, month, calendar.monthrange(year, month)[1])
 
+    # Se Notion restituisce gia la pagina, quella letta vale sia per scegliere le regole sia per i
+    # valori: una sola versione della riga.
+    saved_id = _norm_id(row.page_id)
+    read_copy = next((tx for tx in rows if _norm_id(tx.page_id) == saved_id), None)
+    merged = list(rows)
+    if read_copy is None:
+        merged.append(row)
+    else:
+        row = read_copy
+    if row.date is None or not start <= row.date <= end:
+        return ()
+
     touched = touched_rules(
         row, rules, ledger_config=ledger_config, tags=tags, exclusions=exclusions
     )
     if not touched:
         return ()
 
-    known_ids = {_norm_id(tx.page_id) for tx in rows}
-    merged = list(rows)
-    if _norm_id(row.page_id) not in known_ids:
-        merged.append(row)
     month_rows = [tx for tx in merged if tx.date is not None and start <= tx.date <= end]
     ledger = build_ledger(month_rows, ledger_config)
     return tuple(
