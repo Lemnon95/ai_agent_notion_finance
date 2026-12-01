@@ -16,7 +16,7 @@ from app.analysis.ledger import LedgerConfig
 from app.analysis.records import StoredTx
 from app.analysis.rules import BudgetExclusion, Rule, RuleFilter, category_budget_rules
 from app.analysis.status import status_results, touched_rules
-from app.budget_text import render_status_line
+from app.budget_text import TELEGRAM_MAX_CHARS, render_status_line, telegram_length
 from app.finance_rules import FinanceRules
 from app.finance_service import ProcessResult, SavedTransaction
 from app.models import NotionTx
@@ -464,9 +464,15 @@ GLOVO_RESULT = _single(_tx("Glovo", "22", outcome=["Eating Out"]))
 
 
 class FakeMessage:
-    def __init__(self, text: str = "glovo 22 euro", fail_on: int | None = None) -> None:
+    def __init__(
+        self,
+        text: str = "glovo 22 euro",
+        fail_on: int | None = None,
+        business_connection_id: str | None = None,
+    ) -> None:
         self.text = text
         self.fail_on = fail_on
+        self.business_connection_id = business_connection_id
         self.replies: list[tuple[str, dict[str, Any]]] = []
 
     async def reply_text(self, text: str, **kwargs: Any) -> None:
@@ -483,6 +489,9 @@ class FakeService:
 
     async def process_text(self, text: str, chat_id: int | None = None) -> ProcessResult:
         return self.result
+
+    async def undo_last(self, chat_id: int | None) -> list[SavedTransaction]:
+        return list(self.result.saved)
 
 
 class FakeApplication:
@@ -526,10 +535,12 @@ class Run:
         self.context: Any = SimpleNamespace(application=self.application, args=[])
         self.opened_during_handler = -1
 
-    def handle(self) -> "Run":
+    def handle(self, *, undo_before_status: bool = False) -> "Run":
         async def scenario() -> None:
             await bot.handle_text(self.update, self.context)
             self.opened_during_handler = self.factory.opened
+            if undo_before_status:
+                await bot.cmd_annulla(self.update, self.context)
             for task in self.application.tasks:
                 await task
 
@@ -699,3 +710,64 @@ def test_expense_without_touched_rules_sends_nothing_more() -> None:
     run = Run(result).handle()
 
     assert run.texts() == [bot._format_result_message(result)]
+
+
+# --- correzioni dopo la review Codex --------------------------------------------------------
+
+
+def test_no_status_in_telegram_business_chats() -> None:
+    run = Run(GLOVO_RESULT, message=FakeMessage(business_connection_id="bc-1")).handle()
+
+    assert run.texts() == [bot._format_result_message(GLOVO_RESULT)]
+    assert run.application.tasks == []
+    assert run.factory.opened == 0
+
+
+def test_budget_commands_refuse_telegram_business_chats() -> None:
+    run = Run(GLOVO_RESULT, message=FakeMessage(business_connection_id="bc-1"))
+
+    assert bot._refusal(run.update, run.context) == bot.UNAUTHORIZED_TEXT
+
+
+def test_no_status_for_an_expense_undone_before_the_status_is_sent() -> None:
+    run = Run(GLOVO_RESULT).handle(undo_before_status=True)
+
+    texts = run.texts()
+    assert texts[0] == bot._format_result_message(GLOVO_RESULT)
+    assert len(texts) == 2
+    assert texts[1].startswith("↩️")
+    assert EXPECTED not in texts
+
+
+def test_status_quotes_the_expense_message() -> None:
+    run = Run(GLOVO_RESULT).handle()
+
+    assert run.message.replies[-1][0] == EXPECTED
+    assert run.message.replies[-1][1].get("do_quote") is True
+
+
+def test_long_status_is_split_within_the_telegram_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    long_text = "\n".join(f"❌ Regola {index}: " + "x" * 120 for index in range(60))
+    monkeypatch.setattr(bot, "load_status_text", lambda *a, **k: long_text)
+
+    run = Run(GLOVO_RESULT).handle()
+
+    parts = run.texts()[1:]
+    assert len(parts) > 1
+    assert all(telegram_length(part) <= TELEGRAM_MAX_CHARS for part in parts)
+
+
+def test_selected_rules_follow_the_row_read_from_notion() -> None:
+    saved = row(SAVED_ID, "22", NOV, "Glovo", "Eating Out")
+    relabelled = row(SAVED_ID_DASHED, "22", NOV, "Glovo", "Poker")
+
+    assert _results(saved, [*OTHER_ROWS, relabelled]) == {}
+
+
+def test_selected_rules_follow_the_read_name_and_categories() -> None:
+    saved = row(SAVED_ID, "22", NOV, "Glovo", "Eating Out")
+    renamed = row(SAVED_ID_DASHED, "22", NOV, "pizzeria", "Eating Out")
+
+    assert _results(saved, [*OTHER_ROWS, renamed]) == {
+        "budget:Eating Out": ("WARNING", Decimal("87.00")),
+    }
