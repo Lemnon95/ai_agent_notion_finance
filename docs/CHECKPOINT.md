@@ -5,12 +5,14 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-01 (passi 1–7 in `main`; passo 8 sul branch `feat/step8-status-line`; passo 9 affidato a un sotto-orchestratore)
+**Ultimo aggiornamento:** 2026-12-01 (passi 1–8 in `main`; passo 9 sul branch `feat/step9-envelopes`, da unire)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. Phase 1: passi 1–7 fatti, 8 sul branch, 9 in corso.
+esistente. **Phase 1 completa**: passi 1–8 in `main`, passo 9 (buste virtuali) fatto sul branch
+`feat/step9-envelopes` in attesa di verifica e merge. Restano punti aperti minori (sotto) e la
+Phase 2, che dipende dalla decisione sull'hosting.
 
 Fatto il 2026-11-30:
 
@@ -40,9 +42,9 @@ Fatto il 2026-11-30:
    `expense`/`income` → `unclassified`. Righe `Risparmio` sempre `legacy`, anche con account.
 4. **Obiettivo di risparmio = flusso dei risparmi liberi** (entrate effettive − spese effettive −
    quote delle buste), valori nel TOML. Stipendio nel mese in cui arriva; interessi inclusi.
-5. **Buste virtuali** per accantonamenti e bankroll poker: DB Notion `Accantonamenti` creato
-   vuoto il 2026-11-30 sotto la pagina dei DB transazioni, con lo schema del design; si
-   implementano per ultime nella Phase 1.
+5. **Buste virtuali** per accantonamenti e bankroll poker: DB Notion `Accantonamenti` (schema in
+   [`notion-schema.md`](notion-schema.md)), lette dal motore al passo 9 se il TOML ha
+   `[envelopes] database_id`. Decisioni di dettaglio in "Decisioni Del Passo 9" del design.
 6. **Configurazione personale fuori da git**: `config/finance_rules.toml` ignorato, committato solo
    `config/finance_rules.example.toml` con valori inventati.
 7. **`StoredTx` va in `app/analysis/records.py`** al passo 4: il gateway importa da `analysis`,
@@ -138,8 +140,7 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
 - **Per l'utente**: aggiungere `TELEGRAM_ALLOWED_USER_IDS=<proprio id>` al `.env` (l'id lo mostra
   `/budget` stesso finche la lista e vuota) e **riavviare il bot**.
 
-**Passo 8 – Riga di stato dopo ogni salvataggio**: fatto sul branch `feat/step8-status-line`
-(non ancora in `main`).
+**Passo 8 – Riga di stato dopo ogni salvataggio**: fatto, in `main`.
 
 - Dopo la conferma di una **spesa effettiva** salvata (non duplicati, trasferimenti, entrate,
   Poker, Apparamento, righe legacy) il bot manda un secondo messaggio di testo semplice con le sole
@@ -175,8 +176,48 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
 - **Per l'utente**: dopo il merge **riavviare il bot**; serve `TELEGRAM_ALLOWED_USER_IDS` (passo 7)
   e `config/finance_rules.toml`, altrimenti la riga di stato non compare.
 
-**Passo 9**: buste virtuali. Affidato a un sotto-orchestratore (regole comuni in
-`.tmp/suborchestrator-common.md`, locale).
+**Passo 9 – Buste virtuali**: fatto sul branch `feat/step9-envelopes` (non ancora in `main`).
+
+- `app/analysis/envelopes.py` (puro): `Envelope` validata, quota del ciclo (quota manuale senza
+  scadenza, altrimenti `max(0, ceil_cent((previsto − saldo) / mesi))`, mesi <= 0 → 0), quote per
+  ogni mese dopo quello della data saldo fino alla scadenza inclusa, saldo a fine mese, stati
+  "scoperta" e "da ribasare", collegamento a parole chiave (solo righe con categoria e data
+  strettamente dopo la data saldo), riga ambigua alla prima busta per nome, bankroll dalle righe
+  `Poker`.
+- `NotionGateway.read_envelopes`: sola lettura, schema del DB verificato anche se vuoto, tipi e
+  struttura dei valori verificati nelle righe attive, righe non attive ignorate.
+- Configurazione: `[envelopes] database_id` in `config/finance_rules.toml` (aggiunta in locale con
+  l'id reale; nell'esempio un segnaposto commentato). Senza la sezione: tutto come prima.
+- Motore: tipo `sinking` in tutti i ledger del report (fuori da spese effettive, budget e
+  categorie); risparmio libero del mese al netto delle quote del mese, obiettivo annuale al netto
+  delle quote da gennaio; `MonthReport.envelopes` ed `envelope_quotas` (anche nel JSON); anomalia
+  "collegata a più buste". `load_month_report` legge le buste una volta e fa una sola query che
+  parte dalla data saldo piu vecchia se serve. Buste illeggibili o malformate → report `UNKNOWN`.
+- Testo (`/report`, `month_check`): riga "Quote buste del mese" e sezione "Buste:" con saldo,
+  quota, movimenti del mese e stato; senza buste il testo non cambia. `/budget` invariato salvo il
+  risparmio libero, ora al netto delle quote.
+- Riga di stato (passo 8): con buste configurate le legge; nessuna riga per un pagamento di una
+  busta; le righe `sinking` non contano nelle regole (come nel report). Senza buste invariata.
+- Verifica reale in sola lettura: novembre 2026 identico nei totali, regole, categorie e anomalie
+  (JSON confrontato con e senza `[envelopes]`); le 5 buste compaiono con i saldi iniziali; quota
+  del motore uguale alla formula Notion `Quota mensile` per tutte; dicembre mostra le prime quote e
+  il risparmio libero al netto.
+- Worker DeepSeek: 2 run (modulo + gateway + config: 29 passi, circa 0,028 $; report + servizio +
+  testo + riga di stato: 42 passi, circa 0,024 $), nessun test toccato. Review Codex: 1 P1 (DB
+  malformato letto come vuoto), 2 P2, 3 P3; corretti dall'orchestratore P1, P2 sul fuso della
+  query, P3 su righe senza categoria e precisione decimale. Non corretti: P2 ribasamento che
+  riscrive i mesi passati (limite noto, nel design), P3 chiavi JSON sempre presenti (schema
+  stabile, voluto). Ricontrollo: nessun P1; 1 P2 (valori malformati del tipo giusto) e 1 P3 (test)
+  chiusi dall'orchestratore senza terzo ricontrollo. `make check` verde (648 test).
+- Punti aperti: il ribasamento riscrive la classificazione dei mesi passati (le quote e i pagamenti
+  del ciclo chiuso spariscono dai report storici); la riga di stato non mostra il saldo della busta
+  dopo un pagamento collegato (si potrebbe aggiungere: servirebbe la finestra dalla data saldo);
+  comando `/accantonamenti` e relation `Accantonamento` rinviati dal design; il JSON di
+  `month_check` ha due chiavi in piu anche senza buste.
+- **Per l'utente**: dopo il merge **riavviare il bot** (report, `/budget` e riga di stato leggono
+  le buste); quando una busta arriva oltre la scadenza (oggi la prima e a gennaio) il report la
+  segna "da ribasare": aggiornare in Notion `Saldo iniziale`, `Data saldo iniziale` (a fine
+  giornata, dopo i pagamenti) e la nuova `Scadenza`/`Importo previsto`.
 
 ## File Locale Privato
 
@@ -193,8 +234,7 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 - Passo 8: riavvio del bot dopo il merge (la riga di stato richiede allowlist e TOML).
 - Riavviare il bot, se acceso, per caricare il passo 2.
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
-- DB `Accantonamenti`: create `Tagliando`, `Bollo Picanto`, `Assicurazione auto` (quota
-  arrotondata al centesimo). Mancano `Condominio` e `Bankroll Poker`.
+- Passo 9: riavvio del bot dopo il merge; ribasare le buste segnate "da ribasare" nel report.
 - Da dicembre non registrare piu gli accantonamenti mensili (condominio, bollo, tagliando,
   assicurazione): le quote maturano da sole e una riga con quelle parole verrebbe letta come
   pagamento dalla busta. Dettagli nel file locale.

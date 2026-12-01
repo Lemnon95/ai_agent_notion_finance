@@ -91,6 +91,31 @@ Le categorie si scelgono al salvataggio (LLM); il motore legge solo le etichette
 l'utente registra davvero questi casi e la qualita dei dati storici sono nel file locale non
 committato [`docs/private/user-finance-context.md`](private/user-finance-context.md).
 
+## Accantonamenti (Buste Virtuali)
+
+DB creato il 2026-11-30 sotto la pagina dei DB transazioni; letto in sola lettura dal motore
+(passo 9) solo se `config/finance_rules.toml` contiene `[envelopes] database_id = "..."` (l'id
+reale sta solo nel file locale). Modello e regole di calcolo in
+[`financeguardian-design.md`](financeguardian-design.md#accantonamenti-buste-virtuali).
+
+| Property | Tipo | Obbligatoria | Note |
+|---|---|---|---|
+| `Name` | `title` | si (righe attive) | nome unico fra le buste attive (senza distinguere maiuscole) |
+| `Tipo` | `select`: `accantonamento` / `bankroll` | si | al massimo un `bankroll` attivo |
+| `Saldo iniziale` | `number` € | si | saldo a fine giornata del ribasamento |
+| `Data saldo iniziale` | `date` | si | data del ribasamento; contano solo le righe con data successiva |
+| `Importo previsto` | `number` € | con `Scadenza` | spesa attesa alla scadenza |
+| `Scadenza` | `date` | no | senza scadenza serve la `Quota manuale` |
+| `Periodicita (mesi)` | `number` intero | no | solo informativa (per il ribasamento manuale) |
+| `Quota manuale` | `number` € | senza `Scadenza` | vietata se c'e la scadenza |
+| `Quota mensile` | `formula` | — | solo visualizzazione: il motore non la legge, ricalcola la quota |
+| `Parole chiave` | `rich_text` | no | separate da virgola, abbinate al `Name` delle transazioni a parola intera; vietate sul bankroll |
+| `Attivo` | `checkbox` | si | le righe non attive vengono ignorate senza altri controlli |
+
+Una riga attiva incoerente (property mancante, tipo sconosciuto, numero non valido, scadenza senza
+importo previsto, quota manuale insieme alla scadenza, nomi duplicati, due bankroll) rende il report
+`UNKNOWN` con un errore che nomina la busta.
+
 ## Trasferimenti
 
 Notion rappresenta spesso un trasferimento tra account con due righe nello stesso database:

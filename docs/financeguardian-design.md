@@ -1,9 +1,9 @@
 # FinanceGuardian: Budget, Regole E Analisi Nel Bot
 
 **Data:** 2026-11-27
-**Stato (2026-11-30):** design concordato e rivisto. Implementata solo la lettura
-`NotionGateway.query_transactions`. Nessuna domanda aperta blocca la Phase 1. Stato del lavoro e
-prossimi passi: [`CHECKPOINT.md`](CHECKPOINT.md).
+**Stato (2026-12-01):** design concordato e rivisto. Phase 1 implementata (passi 1–9; il 9 sul
+branch `feat/step9-envelopes` finche non viene unito). Stato del lavoro e prossimi passi:
+[`CHECKPOINT.md`](CHECKPOINT.md).
 
 ## Origine
 
@@ -122,7 +122,7 @@ Ogni riga riceve **esattamente un tipo**. Si applica la **prima** regola che cor
 | 1 | `Amount` mancante, oppure `Outcome` e `Income` entrambi valorizzati (XOR violato) | `unclassified` | no (anomalia) |
 | 2 | Categoria `Apparamento` (in `Outcome` o `Income`) | `adjustment` | no (totale mostrato a parte) |
 | 3 | Categoria `Poker` | `poker` | no (muove il bankroll) |
-| 4 | Collegata a una busta (solo quando esistera il DB `Accantonamenti`; prima mai) | `sinking` | no (muove la busta) |
+| 4 | Collegata a una busta di accantonamento attiva (parole chiave, data dopo la data saldo; solo con `[envelopes]` nel TOML) | `sinking` | no (muove la busta) |
 | 5 | Categoria o account in `legacy_categories` / `legacy_accounts` (es. `Risparmio`), **anche se la riga ha un account** | `legacy` | no |
 | 6 | Categoria in `transfer_categories` (es. `Prelievo`) | `transfer` | no |
 | 7 | Altre categorie `Outcome` | `expense` | si, spese effettive |
@@ -360,7 +360,8 @@ Conseguenze:
 
 ## Accantonamenti (Buste Virtuali)
 
-Concordato il 2026-11-30, rivisto con una revisione indipendente. Non implementato.
+Concordato il 2026-11-30, rivisto con una revisione indipendente. Implementato al passo 9
+(2026-12-01): vedi "Decisioni Del Passo 9" in fondo alla sezione.
 
 ### Situazione
 
@@ -437,6 +438,39 @@ tracciato in Notion: il bankroll misura la parte sui conti.
   transito verso i conti di spesa): stock dei liberi ≥ 0 e variazione reale tra due istantanee ≈
   flusso calcolato.
 
+### Decisioni Del Passo 9 (2026-12-01)
+
+- **Configurazione**: `[envelopes] database_id = "..."` nel TOML locale (nell'esempio committato
+  solo un segnaposto commentato). Senza la sezione le buste sono disattivate e tutto funziona come
+  prima.
+- **Lettura**: `NotionGateway.read_envelopes` verifica lo schema del DB (anche vuoto) e i tipi
+  delle property nelle righe attive; le righe con `Attivo` falso si ignorano senza altri controlli.
+  Errori (property mancante o di tipo diverso, `Tipo` sconosciuto, scadenza senza importo previsto,
+  quota manuale insieme alla scadenza, nessuna delle due, parole chiave sul bankroll, nomi duplicati,
+  piu di un bankroll, importi con piu di 10 decimali) → report `UNKNOWN` e nessuna riga di stato.
+  `Periodicita (mesi)` e solo informativa (serve al ribasamento manuale).
+- **Quote**: la quota del mese conta per intero dal primo giorno del mese. Con scadenza nello
+  stesso mese della data saldo o prima (mesi <= 0) la quota e 0. Dopo il mese di scadenza nessuna
+  quota e stato "da ribasare"; saldo negativo → "scoperta" (entrambi possibili).
+- **Collegamento**: parole chiave a parola intera sul `Name`, solo righe con `Outcome` o `Income`
+  e data **strettamente successiva** alla data saldo; per questo i mesi passati non cambiano tipo
+  (novembre 2026 identico a prima). Precedenza della tabella: `adjustment` e `poker` vincono, una
+  riga di trasferimento o legacy con una parola chiave diventa `sinking`.
+- **Riga su piu buste**: attribuita alla prima per nome (senza maiuscole) e `page_id`, contata una
+  volta sola; il report la segnala con l'anomalia "collegata a più buste". Scelta deterministica e
+  visibile: l'utente la risolve rendendo piu specifiche le parole chiave.
+- **Report**: `MonthReport.envelopes` (nome, tipo, quota, quote del mese e totali, pagamenti e
+  rimborsi del mese e dalla data saldo, saldo a fine mese, stati, righe collegate) ed
+  `envelope_quotas`; compaiono solo le buste con data saldo entro la fine del mese. Risparmio libero
+  del mese al netto delle quote del mese; obiettivo annuale al netto delle quote da gennaio. La query
+  unica del servizio parte dalla data saldo piu vecchia se e prima di gennaio.
+- **Riga di stato**: con buste configurate le legge dopo aver aperto Notion; un pagamento di una
+  busta non produce riga di stato e le righe `sinking` non contano nelle regole, come nel report.
+- **Limite noto (review del passo 9)**: un ribasamento sposta in avanti la data saldo, quindi i
+  pagamenti del ciclo chiuso tornano spese e le sue quote spariscono dai mesi passati e dal
+  progressivo annuale. Lo storico dei cicli sta solo nella cronologia Notion; i report dei mesi
+  passati vanno letti con questa avvertenza.
+
 ### Rinviato
 
 - Relation `Accantonamento` compilata dall'LLM: rischio di collegamenti sbagliati, tocca
@@ -489,6 +523,7 @@ in corso in [`CHECKPOINT.md`](CHECKPOINT.md))
    ancora, stesse restrizioni di accesso di `/budget` (anche niente chat Business), nessuna riga
    per una spesa annullata con `/annulla` durante il calcolo.
 9. Buste virtuali (DB `Accantonamenti`, tipo `sinking`, risparmio libero al netto delle quote).
+   Decisioni del passo in "Decisioni Del Passo 9" (sezione Accantonamenti).
 
 **Phase 2: monitoraggio proattivo** (dopo la decisione sull'hosting)
 
