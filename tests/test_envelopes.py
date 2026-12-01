@@ -513,10 +513,18 @@ def test_validation_ignores_the_callers_decimal_context() -> None:
         assert cycle_quota(envelope) == Decimal("277.78")
 
 
-@pytest.mark.parametrize("field", ["initial_balance", "target_amount"])
-def test_amounts_with_too_many_decimals_are_rejected(field: str) -> None:
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("initial_balance", "1.00000000001"),
+        ("target_amount", "1.00000000001"),
+        # con 100 cifre di precisione la differenza perderebbe questo valore
+        ("initial_balance", "-1E-110"),
+    ],
+)
+def test_amounts_with_too_many_decimals_are_rejected(field: str, value: str) -> None:
     with pytest.raises(ValueError, match="Busta Strana"):
-        kwargs: dict[str, Any] = {field: "1.00000000001"}
+        kwargs: dict[str, Any] = {field: value}
         env("Busta Strana", **kwargs)
 
 

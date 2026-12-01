@@ -1082,3 +1082,23 @@ def test_read_envelopes_rejects_optional_numbers_of_the_wrong_type_on_a_row(
 
     with pytest.raises(ValueError, match="Quota manuale"):
         gateway.read_envelopes(ENV_DB)
+
+
+@pytest.mark.parametrize(
+    ("prop", "value", "label"),
+    [
+        ("Parole chiave", {"type": "rich_text", "rich_text": [{}]}, "Parole chiave"),
+        ("Parole chiave", {"type": "rich_text"}, "Parole chiave"),
+        ("Scadenza", {"type": "date", "date": {}}, "Scadenza"),
+        ("Quota manuale", {"type": "number"}, "Quota manuale"),
+    ],
+)
+def test_read_envelopes_rejects_malformed_values_of_the_right_type(
+    monkeypatch: MonkeyPatch, prop: str, value: dict[str, Any], label: str
+) -> None:
+    page = _env_page("e1", "Revisione caldaia")
+    page["properties"][prop] = value
+    gateway, _ = _env_gateway(monkeypatch, [page])
+
+    with pytest.raises(ValueError, match=label):
+        gateway.read_envelopes(ENV_DB)
