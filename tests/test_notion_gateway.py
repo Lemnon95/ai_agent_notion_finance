@@ -976,7 +976,9 @@ def test_read_envelopes_rejects_rows_without_the_active_checkbox(
 
 
 def test_read_envelopes_validates_the_whole_set(monkeypatch: MonkeyPatch) -> None:
-    bankroll = dict(tipo="bankroll", previsto=None, scadenza=None, periodicita=None, parole="")
+    bankroll: dict[str, Any] = dict(
+        tipo="bankroll", previsto=None, scadenza=None, periodicita=None, parole=""
+    )
     gateway, _ = _env_gateway(
         monkeypatch,
         [_env_page("b1", "Gioco Uno", **bankroll), _env_page("b2", "Gioco Due", **bankroll)],

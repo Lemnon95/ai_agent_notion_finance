@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from decimal import Context, Decimal, localcontext
 
+from .analysis.envelopes import EnvelopeFlag, EnvelopeReport
 from .analysis.report import MonthReport
 from .analysis.rules import RuleResult
 from .ux import fmt_amount_eur, fmt_date
@@ -44,6 +45,12 @@ CODE_LABELS = {
     "missing_date": "senza data",
     "one_leg_transfer": "trasferimento senza contropartita",
     "probable_unlabeled_poker": "probabile poker non etichettato",
+    "ambiguous_envelope": "collegata a più buste",
+}
+
+ENVELOPE_FLAG_WORDS: dict[EnvelopeFlag, str] = {
+    "uncovered": "scoperta",
+    "to_rebase": "da ribasare",
 }
 
 
@@ -68,6 +75,35 @@ def rule_line(result: RuleResult) -> str:
     else:
         detail = f"{_money(result.value)} / {fmt_amount_eur(result.limit)}"
     return f"{icon} {result.name}: {detail} — {state_word}"
+
+
+def _envelope_line(envelope: EnvelopeReport) -> str:
+    """Una busta con icona di stato, saldo, movimenti del mese e stato in parole."""
+    if "uncovered" in envelope.flags:
+        icon = "❌"
+    elif "to_rebase" in envelope.flags:
+        icon = "⚠️"
+    else:
+        icon = "✅"
+    state = ", ".join(ENVELOPE_FLAG_WORDS[flag] for flag in envelope.flags) or "ok"
+    if envelope.kind == "bankroll":
+        movements = (
+            f"uscite {fmt_amount_eur(envelope.month_out)}, "
+            f"entrate {fmt_amount_eur(envelope.month_in)}"
+        )
+        return (
+            f"{icon} {envelope.name} (bankroll): saldo {fmt_amount_eur(envelope.balance)} "
+            f"— nel mese: {movements} — {state}"
+        )
+    movements = (
+        f"quota {fmt_amount_eur(envelope.month_quota)}, "
+        f"pagamenti {fmt_amount_eur(envelope.month_out)}, "
+        f"rimborsi {fmt_amount_eur(envelope.month_in)}"
+    )
+    return (
+        f"{icon} {envelope.name}: saldo {fmt_amount_eur(envelope.balance)} "
+        f"— quota {_money(envelope.quota)} al mese; nel mese: {movements} — {state}"
+    )
 
 
 def _header(report: MonthReport) -> list[str]:
@@ -102,6 +138,12 @@ def _ok_lines(report: MonthReport) -> list[str]:
             f"Entrate effettive: {_money(report.effective_income)}",
             f"Spese effettive: {_money(report.effective_expense)}",
             f"Risparmio libero: {_money(report.free_savings)}",
+        ]
+    )
+    if report.envelopes:
+        lines.append(f"Quote buste del mese: {_money(report.envelope_quotas)}")
+    lines.extend(
+        [
             f"Rettifiche (uscite): {_money(report.adjustments_out)}",
             f"Rettifiche (entrate): {_money(report.adjustments_in)}",
             f"Poker (uscite): {_money(report.poker_out)}",
@@ -114,6 +156,10 @@ def _ok_lines(report: MonthReport) -> list[str]:
         lines.extend(rule_line(result) for result in report.rules)
     else:
         lines.append("(nessuna regola)")
+
+    if report.envelopes:
+        lines.extend(["", "Buste:"])
+        lines.extend(_envelope_line(envelope) for envelope in report.envelopes)
 
     lines.extend(["", "Spese per categoria:"])
     if report.expense_by_category:

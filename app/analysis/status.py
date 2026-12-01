@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from .ledger import LedgerConfig, build_ledger
 from .records import StoredTx
@@ -32,6 +32,7 @@ def touched_rules(
     ledger_config: LedgerConfig,
     tags: Mapping[str, Sequence[str]],
     exclusions: Sequence[BudgetExclusion],
+    is_sinking: Callable[[StoredTx], bool] | None = None,
 ) -> tuple[Rule, ...]:
     """
     Regole mensili abilitate che contano ``row``, nell'ordine ricevuto.
@@ -39,11 +40,12 @@ def touched_rules(
     Sono considerate solo ``spending_limit`` e ``count_limit`` con ``period == "month"``: le righe
     che non sono spese effettive, senza data o con importo invalido non toccano nessuna regola,
     perche ``evaluate`` non le conta. Il filtro, il tipo ``expense`` e le esclusioni dei budget sono
-    quelli del motore, non una reimplementazione.
+    quelli del motore, non una reimplementazione. ``is_sinking`` e il matcher delle buste: una riga
+    collegata a un accantonamento non e una spesa e non tocca nessuna regola.
     """
     if row.date is None:
         return ()
-    ledger = build_ledger([row], ledger_config)
+    ledger = build_ledger([row], ledger_config, is_sinking)
     touched: list[Rule] = []
     for rule in rules:
         if rule.type not in _TOUCHED_TYPES or rule.period != "month" or not rule.enabled:
@@ -69,6 +71,7 @@ def status_results(
     ledger_config: LedgerConfig,
     tags: Mapping[str, Sequence[str]],
     exclusions: Sequence[BudgetExclusion],
+    is_sinking: Callable[[StoredTx], bool] | None = None,
 ) -> tuple[RuleResult, ...]:
     """
     Stato delle sole regole toccate da ``row``, calcolato sul mese della sua data.
@@ -79,7 +82,7 @@ def status_results(
     solo le righe datate nel mese. Il periodo si chiude all'ultimo giorno del mese e ``today``
     coincide con esso: i limiti mensili riguardano comunque il mese della spesa, anche se la spesa
     e avvenuta prima. Riga senza data (o letta fuori dal mese) o nessuna regola toccata danno una
-    tupla vuota.
+    tupla vuota. ``is_sinking`` e il matcher delle buste, applicato a ogni riga come nel report.
     """
     if row.date is None:
         return ()
@@ -100,13 +103,18 @@ def status_results(
         return ()
 
     touched = touched_rules(
-        row, rules, ledger_config=ledger_config, tags=tags, exclusions=exclusions
+        row,
+        rules,
+        ledger_config=ledger_config,
+        tags=tags,
+        exclusions=exclusions,
+        is_sinking=is_sinking,
     )
     if not touched:
         return ()
 
     month_rows = [tx for tx in merged if tx.date is not None and start <= tx.date <= end]
-    ledger = build_ledger(month_rows, ledger_config)
+    ledger = build_ledger(month_rows, ledger_config, is_sinking)
     return tuple(
         evaluate(
             rule,

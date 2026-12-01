@@ -23,6 +23,15 @@ from decimal import (
 )
 from typing import Any, Literal
 
+from .envelopes import (
+    AMBIGUOUS_ENVELOPE,
+    Envelope,
+    EnvelopeReport,
+    envelope_reports,
+    matching_envelopes,
+    quotas_in_months,
+    sinking_matcher,
+)
 from .ledger import Ledger, LedgerConfig, LedgerTotals, build_ledger, cents, valid_amount
 from .records import StoredTx
 from .rules import BudgetExclusion, Rule, RuleResult, contains_word, evaluate
@@ -66,6 +75,8 @@ class MonthReport:
     rules: tuple[RuleResult, ...]
     anomalies: tuple[AnomalyRow, ...]
     undated_count: int | None
+    envelope_quotas: Decimal | None = None
+    envelopes: tuple[EnvelopeReport, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Rappresentazione JSON-friendly: date ISO, ``Decimal`` come stringhe, tuple come liste."""
@@ -97,6 +108,8 @@ class MonthReport:
                 for anomaly in self.anomalies
             ],
             "undated_count": self.undated_count,
+            "envelope_quotas": _decimal_text(self.envelope_quotas),
+            "envelopes": [envelope.to_dict() for envelope in self.envelopes],
         }
 
 
@@ -175,10 +188,9 @@ def _unknown_report(
     rules: Sequence[Rule],
     tags: Mapping[str, Sequence[str]],
     exclusions: Sequence[BudgetExclusion],
-    sinking_quotas: Decimal,
     undated_count: int | None,
 ) -> MonthReport:
-    """Report ``UNKNOWN`` quando i dati necessari non sono disponibili."""
+    """Report ``UNKNOWN`` quando i dati necessari non sono disponibili: quote delle buste a zero."""
     unknown_rules = tuple(
         evaluate(
             rule,
@@ -187,7 +199,7 @@ def _unknown_report(
             today=today,
             tags=tags,
             exclusions=exclusions,
-            sinking_quotas=sinking_quotas,
+            sinking_quotas=ZERO,
         )
         for rule in rules
     )
@@ -227,7 +239,8 @@ def build_month_report(
     review_exclude: Sequence[str],
     ignore_categories: frozenset[str],
     today: dt.date,
-    sinking_quotas: Decimal = Decimal("0"),
+    envelopes: Sequence[Envelope] = (),
+    envelope_rows: Sequence[StoredTx] | None = None,
 ) -> MonthReport:
     """
     Costruisce il report del mese richiesto.
@@ -240,16 +253,30 @@ def build_month_report(
     regole di periodo ``year`` usano il ledger da inizio anno filtrato fino a fine mese e restano
     ``PENDING`` finche il mese non e dicembre, cosi un mese passato non dichiara definitivo un
     obiettivo annuale. Stesso input in qualunque ordine produce un report uguale.
+
+    Con delle ``envelopes`` configurate serve anche ``envelope_rows`` (le righe dalla data saldo
+    piu vecchia a fine mese, anche fuori dai due insiemi precedenti): se manca il report e
+    ``UNKNOWN``, mai ``OK`` con buste parziali. Le righe collegate a un'accantonamento diventano
+    ``sinking`` in tutti i ledger: restano fuori da spese effettive, budget e risparmio, e il
+    risparmio libero sottrae le quote maturate nel mese. Le regole annuali sottraggono le quote da
+    gennaio al mese del report; le buste esposte arrivano da un ledger dedicato al loro periodo.
     """
     start = dt.date(year, month, 1)
     end = dt.date(year, month, calendar.monthrange(year, month)[1])
     year_end = dt.date(year, 12, 31)
     month_text = f"{year:04d}-{month:02d}"
+    matcher = sinking_matcher(envelopes) if envelopes else None
 
     # Notion e considerato non disponibile se mancano le righe del mese o il conteggio delle righe
-    # senza data, oppure se una regola annuale attiva non ha i dati da inizio anno.
+    # senza data, oppure se una regola annuale attiva non ha i dati da inizio anno, oppure se ci
+    # sono buste configurate ma non le loro righe.
     needs_year_data = any(rule.period == "year" and rule.enabled for rule in rules)
-    if rows is None or undated_count is None or (needs_year_data and ytd_rows is None):
+    if (
+        rows is None
+        or undated_count is None
+        or (needs_year_data and ytd_rows is None)
+        or (envelopes and envelope_rows is None)
+    ):
         return _unknown_report(
             month_text=month_text,
             start=start,
@@ -258,7 +285,6 @@ def build_month_report(
             rules=rules,
             tags=tags,
             exclusions=exclusions,
-            sinking_quotas=sinking_quotas,
             undated_count=undated_count,
         )
 
@@ -266,18 +292,20 @@ def build_month_report(
     month_rows = [tx for tx in rows if tx.date is None or start <= tx.date <= end]
     # Ledger "esteso": tutte le righe, anche quelle dei giorni a cavallo, solo per abbinare i
     # trasferimenti; l'anomalia one_leg_transfer esposta viene da qui.
-    extended_ledger = build_ledger(rows, ledger_config)
+    extended_ledger = build_ledger(rows, ledger_config, matcher)
     one_leg_ids = {
         entry.tx.page_id
         for entry in extended_ledger.entries
         if "one_leg_transfer" in entry.anomalies
     }
-    ledger = build_ledger(month_rows, ledger_config)
+    ledger = build_ledger(month_rows, ledger_config, matcher)
     totals = ledger.totals()
     effective_income = totals.in_by_type["income"]
     effective_expense = totals.out_by_type["expense"]
+    month_quotas = quotas_in_months(envelopes, year, month, month)
+    ytd_quotas = quotas_in_months(envelopes, year, 1, month)
     with localcontext(_CONTEXT):
-        free_savings = cents(effective_income - effective_expense - sinking_quotas)
+        free_savings = cents(effective_income - effective_expense - month_quotas)
 
     year_start = dt.date(year, 1, 1)
     if ytd_rows is None:
@@ -286,17 +314,20 @@ def build_month_report(
         year_ledger = build_ledger(
             [tx for tx in ytd_rows if tx.date is None or year_start <= tx.date <= end],
             ledger_config,
+            matcher,
         )
     results: list[RuleResult] = []
     for rule in rules:
         if rule.period == "year":
             rule_ledger = year_ledger
             period_end = year_end
+            rule_quotas = ytd_quotas
             # Un mese passato non e la fine dell'anno: l'obiettivo annuale resta in attesa.
             rule_today = today if end == year_end else min(today, end)
         else:
             rule_ledger = ledger
             period_end = end
+            rule_quotas = month_quotas
             rule_today = today
         results.append(
             evaluate(
@@ -306,9 +337,19 @@ def build_month_report(
                 today=rule_today,
                 tags=tags,
                 exclusions=exclusions,
-                sinking_quotas=sinking_quotas,
+                sinking_quotas=rule_quotas,
             )
         )
+
+    envelope_report_list: tuple[EnvelopeReport, ...] = ()
+    if envelopes:
+        assert envelope_rows is not None  # garantito dal ramo UNKNOWN qui sopra
+        envelope_ledger = build_ledger(
+            [tx for tx in envelope_rows if tx.date is not None and tx.date <= end],
+            ledger_config,
+            matcher,
+        )
+        envelope_report_list = envelope_reports(envelopes, envelope_ledger, start=start, end=end)
 
     poker_category = ledger_config.poker_category
     anomalies: list[AnomalyRow] = []
@@ -316,6 +357,8 @@ def build_month_report(
         codes = tuple(code for code in entry.anomalies if code != "one_leg_transfer")
         if entry.tx.page_id in one_leg_ids:
             codes = (*codes, "one_leg_transfer")
+        if entry.type == "sinking" and len(matching_envelopes(entry.tx, envelopes)) > 1:
+            codes = (*codes, AMBIGUOUS_ENVELOPE)
         has_poker = poker_category in (entry.tx.outcome_categories + entry.tx.income_categories)
         if (
             entry.type != "poker"
@@ -351,4 +394,6 @@ def build_month_report(
         rules=tuple(results),
         anomalies=tuple(anomalies),
         undated_count=undated_count,
+        envelope_quotas=month_quotas,
+        envelopes=envelope_report_list,
     )

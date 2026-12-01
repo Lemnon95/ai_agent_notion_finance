@@ -13,6 +13,7 @@ import calendar
 import datetime as dt
 from collections.abc import Callable
 
+from .analysis.envelopes import sinking_matcher
 from .analysis.ledger import classify
 from .analysis.records import StoredTx
 from .analysis.rules import category_budget_rules
@@ -36,10 +37,12 @@ def load_status_text(
     Testo della riga di stato per la riga appena salvata, oppure ``None``.
 
     Si procede solo per una spesa effettiva: una riga che il ledger classifica diversamente da
-    ``expense`` non apre nemmeno il gateway. Dopo aver costruito le regole dai budget Notion, se
-    nessuna regola mensile e toccata non si interroga il mese. La query copre solo il mese della
-    data della spesa. Ogni eccezione viene catturata: si chiama ``on_error`` (se dato) e si
-    restituisce ``None``, senza mai rilanciare e senza esporre il messaggio dell'errore.
+    ``expense`` non apre nemmeno il gateway. Se le buste virtuali sono configurate si leggono
+    subito dopo l'apertura (prima dei budget), una volta sola: un pagamento collegato a un
+    accantonamento e ``sinking`` e non produce riga di stato. Dopo aver costruito le regole dai
+    budget Notion, se nessuna regola mensile e toccata non si interroga il mese. La query copre solo
+    il mese della data della spesa. Ogni eccezione viene catturata: si chiama ``on_error`` (se dato)
+    e si restituisce ``None``, senza mai rilanciare e senza esporre il messaggio dell'errore.
     """
     try:
         cfg = load_rules()
@@ -57,6 +60,13 @@ def load_status_text(
             return None
 
         gateway = open_gateway()
+        matcher: Callable[[StoredTx], bool] | None = None
+        if cfg.envelopes_database_id is not None:
+            envelopes = gateway.read_envelopes(cfg.envelopes_database_id)
+            matcher = sinking_matcher(envelopes)
+            # Un pagamento collegato a una busta non e una spesa: niente riga di stato.
+            if classify(row, cfg.ledger, matcher) != "expense":
+                return None
         budgets = gateway.read_category_budgets()
         rules = (
             category_budget_rules(
@@ -72,6 +82,7 @@ def load_status_text(
             ledger_config=cfg.ledger,
             tags=cfg.tags,
             exclusions=cfg.budget_exclusions,
+            is_sinking=matcher,
         )
         if not touched:
             return None
@@ -90,6 +101,7 @@ def load_status_text(
             ledger_config=cfg.ledger,
             tags=cfg.tags,
             exclusions=cfg.budget_exclusions,
+            is_sinking=matcher,
         )
         return render_status_line(results)
     except Exception as exc:  # noqa: BLE001 - la conferma non deve mai rompersi
