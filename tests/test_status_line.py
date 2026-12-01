@@ -771,3 +771,30 @@ def test_selected_rules_follow_the_read_name_and_categories() -> None:
     assert _results(saved, [*OTHER_ROWS, renamed]) == {
         "budget:Eating Out": ("WARNING", Decimal("87.00")),
     }
+
+
+def test_no_status_while_an_undo_is_still_waiting_for_notion() -> None:
+    run = Run(GLOVO_RESULT)
+    release = asyncio.Event()
+    service = run.application.bot_data["finance_service"]
+
+    async def slow_undo(chat_id: int | None) -> list[SavedTransaction]:
+        await release.wait()
+        return list(GLOVO_RESULT.saved)
+
+    service.undo_last = slow_undo
+
+    async def scenario() -> None:
+        await bot.handle_text(run.update, run.context)
+        undo = asyncio.ensure_future(bot.cmd_annulla(run.update, run.context))
+        await asyncio.sleep(0)  # /annulla parte e aspetta Notion
+        for task in run.application.tasks:
+            await task
+        release.set()
+        await undo
+
+    asyncio.run(scenario())
+
+    texts = run.texts()
+    assert EXPECTED not in texts
+    assert texts[-1].startswith("↩️")
