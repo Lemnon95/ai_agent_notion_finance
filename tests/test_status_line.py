@@ -518,12 +518,12 @@ class Run:
                 "allowed_user_ids": allowed,
             }
         )
-        self.update = SimpleNamespace(
+        self.update: Any = SimpleNamespace(
             effective_message=self.message,
             effective_chat=SimpleNamespace(id=7, type=chat_type),
             effective_user=SimpleNamespace(id=user_id),
         )
-        self.context = SimpleNamespace(application=self.application, args=[])
+        self.context: Any = SimpleNamespace(application=self.application, args=[])
         self.opened_during_handler = -1
 
     def handle(self) -> "Run":

@@ -31,6 +31,7 @@ from .month_report_service import ReportGateway, load_month_report
 from .notion_gateway import NotionGateway
 from .report_text import render_month_report
 from .settings import settings
+from .status_line_service import load_status_text
 from .taxonomy import taxonomy
 from .ux import TxnView, emoji_for_account, emoji_for_category, escape_md, fmt_amount_eur, fmt_date
 
@@ -261,7 +262,70 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         log.exception("Transazione salvata su Notion, ma invio conferma Telegram fallito: %s", urls)
         return
 
+    _schedule_status_line(update, context, result)
     await _maybe_send_model_warning(update, context, service)
+
+
+def _schedule_status_line(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, result: ProcessResult
+) -> None:
+    """
+    Programma la riga di stato dopo la conferma, senza fare I/O.
+
+    Solo per una singola spesa effettiva (non duplicato, non trasferimento, una riga ``outcome``) e
+    solo per gli utenti autorizzati in chat privata, come i comandi di budget. Il lavoro gira in un
+    task separato: la conferma e gia partita e non aspetta Notion.
+    """
+    msg = update.effective_message
+    if msg is None:
+        return
+    if result.duplicate or result.plan_kind != "single":
+        return
+    if len(result.saved) != 1 or result.saved[0].kind != "outcome":
+        return
+    if _refusal(update, context) is not None:
+        return
+    open_gateway = cast(
+        Callable[[], ReportGateway], context.application.bot_data["report_gateway_factory"]
+    )
+    context.application.create_task(
+        _send_status_line(msg, open_gateway, result.saved[0]), update=update
+    )
+
+
+async def _send_status_line(
+    msg: Message,
+    open_gateway: Callable[[], ReportGateway],
+    saved: SavedTransaction,
+) -> None:
+    """
+    Calcola e invia la riga di stato, senza mai propagare errori ne mandare messaggi di errore.
+
+    ``load_finance_rules`` si legge dal namespace del modulo al momento della chiamata, cosi i test
+    possono sostituirlo. Nel log finisce solo il tipo dell'eccezione, mai il messaggio.
+    """
+
+    def on_error(exc: Exception) -> None:
+        log.warning("Riga di stato non calcolata: %s", type(exc).__name__)
+
+    try:
+        text = await asyncio.to_thread(
+            load_status_text,
+            open_gateway,
+            load_finance_rules,
+            saved.tx,
+            saved.url,
+            on_error=on_error,
+        )
+    except Exception as exc:  # noqa: BLE001 - il calcolo non deve rompere nulla
+        log.warning("Riga di stato non calcolata: %s", type(exc).__name__)
+        return
+    if text is None:
+        return
+    try:
+        await msg.reply_text(text)
+    except Exception as exc:  # noqa: BLE001 - nessun messaggio d'errore all'utente
+        log.warning("Invio della riga di stato fallito: %s", type(exc).__name__)
 
 
 async def _maybe_send_model_warning(

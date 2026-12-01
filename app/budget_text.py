@@ -15,7 +15,7 @@ from decimal import Context, Decimal, localcontext
 
 from .analysis.report import MonthReport
 from .analysis.rules import RuleResult
-from .report_text import STATE_ICONS
+from .report_text import STATE_ICONS, rule_line
 from .ux import fmt_amount_eur
 
 TELEGRAM_MAX_CHARS = 4096
@@ -200,6 +200,19 @@ def render_budget_status(report: MonthReport) -> str:
     # formattabili qualunque sia il contesto Decimal di chi chiama.
     with localcontext(Context(prec=100)):
         return _budget_lines(report)
+
+
+def render_status_line(results: Sequence[RuleResult]) -> str | None:
+    """
+    Riga di stato delle regole toccate, una per riga e senza newline finale.
+
+    Vuota quando non c'e nessuna regola; il testo segue quello del report (icona, nome, valore /
+    limite e stato in parole), in precisione ampia come gli altri testi di budget.
+    """
+    if not results:
+        return None
+    with localcontext(Context(prec=100)):
+        return "\n".join(rule_line(result) for result in results)
 
 
 def _budget_lines(report: MonthReport) -> str:

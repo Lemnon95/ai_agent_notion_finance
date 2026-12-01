@@ -57,7 +57,7 @@ def _count(value: Decimal | None) -> str:
     return "—" if value is None else str(int(value))
 
 
-def _rule_line(result: RuleResult) -> str:
+def rule_line(result: RuleResult) -> str:
     """Una regola con icona, nome, valore / limite e stato in parole."""
     icon = STATE_ICONS.get(result.state, "❔")
     state_word = STATE_WORDS.get(result.state, result.state.casefold())
@@ -88,7 +88,7 @@ def _unknown_lines(report: MonthReport) -> list[str]:
         ]
     )
     if report.rules:
-        lines.extend(_rule_line(result) for result in report.rules)
+        lines.extend(rule_line(result) for result in report.rules)
     else:
         lines.append("(nessuna regola)")
     return lines
@@ -111,7 +111,7 @@ def _ok_lines(report: MonthReport) -> list[str]:
         ]
     )
     if report.rules:
-        lines.extend(_rule_line(result) for result in report.rules)
+        lines.extend(rule_line(result) for result in report.rules)
     else:
         lines.append("(nessuna regola)")
 

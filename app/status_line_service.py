@@ -1,0 +1,98 @@
+# app/status_line_service.py
+"""
+Riga di stato delle regole mensili toccate dalla spesa appena salvata.
+
+Lettura sincrona da Notion (da eseguire in ``asyncio.to_thread``): apre un gateway nuovo, legge i
+budget delle categorie e le sole righe del mese della spesa, poi lascia il calcolo al motore puro
+``app.analysis.status``. Qualunque errore produce ``None`` e, se fornito, un ``on_error``: la
+conferma del salvataggio non deve mai fallire per colpa di questa lettura.
+"""
+from __future__ import annotations
+
+import calendar
+import datetime as dt
+from collections.abc import Callable
+
+from .analysis.ledger import classify
+from .analysis.records import StoredTx
+from .analysis.rules import category_budget_rules
+from .analysis.status import status_results, touched_rules
+from .budget_text import render_status_line
+from .finance_rules import FinanceRules
+from .models import NotionTx
+from .month_report_service import ReportGateway
+from .notion_gateway import NotionGateway
+
+
+def load_status_text(
+    open_gateway: Callable[[], ReportGateway],
+    load_rules: Callable[[], FinanceRules],
+    tx: NotionTx,
+    url: str,
+    *,
+    on_error: Callable[[Exception], None] | None = None,
+) -> str | None:
+    """
+    Testo della riga di stato per la riga appena salvata, oppure ``None``.
+
+    Si procede solo per una spesa effettiva: una riga che il ledger classifica diversamente da
+    ``expense`` non apre nemmeno il gateway. Dopo aver costruito le regole dai budget Notion, se
+    nessuna regola mensile e toccata non si interroga il mese. La query copre solo il mese della
+    data della spesa. Ogni eccezione viene catturata: si chiama ``on_error`` (se dato) e si
+    restituisce ``None``, senza mai rilanciare e senza esporre il messaggio dell'errore.
+    """
+    try:
+        cfg = load_rules()
+        row = StoredTx(
+            page_id=NotionGateway._page_id_from_url(url),
+            name=tx.description,
+            amount=tx.amount,
+            date=tx.date,
+            accounts=(tx.account,),
+            outcome_categories=tuple(tx.outcome_categories or ()),
+            income_categories=tuple(tx.income_categories or ()),
+            url=url,
+        )
+        if classify(row, cfg.ledger) != "expense" or row.date is None:
+            return None
+
+        gateway = open_gateway()
+        budgets = gateway.read_category_budgets()
+        rules = (
+            category_budget_rules(
+                budgets,
+                ignore=cfg.ignore_budget_categories,
+                legacy=cfg.ledger.legacy_categories,
+            )
+            + cfg.rules
+        )
+        touched = touched_rules(
+            row,
+            rules,
+            ledger_config=cfg.ledger,
+            tags=cfg.tags,
+            exclusions=cfg.budget_exclusions,
+        )
+        if not touched:
+            return None
+
+        start = dt.date(row.date.year, row.date.month, 1)
+        end = dt.date(
+            row.date.year,
+            row.date.month,
+            calendar.monthrange(row.date.year, row.date.month)[1],
+        )
+        rows = gateway.query_transactions(start, end)
+        results = status_results(
+            row,
+            rows,
+            rules,
+            ledger_config=cfg.ledger,
+            tags=cfg.tags,
+            exclusions=cfg.budget_exclusions,
+        )
+        return render_status_line(results)
+    except Exception as exc:  # noqa: BLE001 - la conferma non deve mai rompersi
+        if on_error is not None:
+            on_error(exc)
+        return None
