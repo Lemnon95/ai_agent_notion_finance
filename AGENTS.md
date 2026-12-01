@@ -46,7 +46,9 @@ Stack principale:
 - `app/ux.py`: formattazione della risposta Telegram.
 - `app/month_report_service.py`: lettura Notion + `MonthReport` del mese, condivisa da bot e
   `scripts/month_check.py`; `app/budget_text.py`: testo di `/budget`, divisione dei messaggi,
-  mese di `/report`.
+  mese di `/report`, riga di stato (`render_status_line`).
+- `app/analysis/status.py` + `app/status_line_service.py`: riga di stato delle regole toccate dopo
+  ogni salvataggio (logica pura e lettura Notion del mese).
 - `app/model_lifecycle.py`: legge `shutdown_date` del modello OpenAI e prepara l'avviso.
 - `docs/notion-schema.md`: schema Notion, property dei DB categorie (`Budget`), categorie con
   significato per il motore (`Poker`, `Apparamento`, legacy `Risparmio`).

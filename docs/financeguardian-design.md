@@ -482,7 +482,12 @@ in corso in [`CHECKPOINT.md`](CHECKPOINT.md))
 7. Comandi Telegram `/budget` e `/report [YYYY-MM]`. Decisioni del passo: sola lettura, solo chat
    privata degli id in `TELEGRAM_ALLOWED_USER_IDS`, gateway Notion nuovo a ogni report, TOML
    opzionale letto a ogni comando, testo semplice diviso entro 4096 unita UTF-16.
-8. Riga di stato delle regole toccate dopo ogni salvataggio.
+8. Riga di stato delle regole toccate dopo ogni salvataggio. Decisioni del passo: messaggio
+   separato dopo la conferma (task in background, lavoro Notion fuori dal loop), solo spese
+   `expense` e regole mensili di limite che contano la riga, valori sul mese della data della
+   spesa con una sola query del mese, riga appena salvata aggiunta se Notion non la restituisce
+   ancora, stesse restrizioni di accesso di `/budget` (anche niente chat Business), nessuna riga
+   per una spesa annullata con `/annulla` durante il calcolo.
 9. Buste virtuali (DB `Accantonamenti`, tipo `sinking`, risparmio libero al netto delle quote).
 
 **Phase 2: monitoraggio proattivo** (dopo la decisione sull'hosting)

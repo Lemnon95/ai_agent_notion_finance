@@ -5,12 +5,12 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-11-30 (passi 1–6 in `main`; passo 7 sul branch `feat/step7-telegram-commands`; passi 8–9 affidati a sotto-orchestratori)
+**Ultimo aggiornamento:** 2026-12-01 (passi 1–7 in `main`; passo 8 sul branch `feat/step8-status-line`; passo 9 affidato a un sotto-orchestratore)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. Phase 1: passi 1–6 fatti; 7–9 in corso.
+esistente. Phase 1: passi 1–7 fatti, 8 sul branch, 9 in corso.
 
 Fatto il 2026-11-30:
 
@@ -111,8 +111,7 @@ P1 chiusi dall'orchestratore (relation troncata → errore; una sola lettura per
 Punti aperti minori: abbinamento dei trasferimenti tra mesi adiacenti con piu coppie uguali ai
 bordi; un errore di validazione del TOML puo ripetere il valore respinto su stderr.
 
-**Passo 7 – Comandi `/budget` e `/report [AAAA-MM]`**: fatto sul branch
-`feat/step7-telegram-commands` (non ancora in `main`).
+**Passo 7 – Comandi `/budget` e `/report [AAAA-MM]`**: fatto, in `main`.
 
 - `app/month_report_service.py` (`load_month_report`): unica lettura Notion + `MonthReport`,
   usata da `scripts/month_check.py` e dal bot (stesse letture, `UNKNOWN` su qualunque errore, solo
@@ -139,8 +138,45 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
 - **Per l'utente**: aggiungere `TELEGRAM_ALLOWED_USER_IDS=<proprio id>` al `.env` (l'id lo mostra
   `/budget` stesso finche la lista e vuota) e **riavviare il bot**.
 
-**Passi 8–9**: riga di stato dopo ogni salvataggio, buste virtuali. Affidati in sequenza a
-sotto-orchestratori (regole comuni in `.tmp/suborchestrator-common.md`, locale).
+**Passo 8 – Riga di stato dopo ogni salvataggio**: fatto sul branch `feat/step8-status-line`
+(non ancora in `main`).
+
+- Dopo la conferma di una **spesa effettiva** salvata (non duplicati, trasferimenti, entrate,
+  Poker, Apparamento, righe legacy) il bot manda un secondo messaggio di testo semplice con le sole
+  regole mensili `spending_limit`/`count_limit` attive che contano la riga, es.
+  `❌ Delivery: 3 / 2 — superato` (stessa riga del report: `report_text.rule_line`).
+- `app/analysis/status.py` (puro): `touched_rules` riusa `build_ledger` + `evaluate` sulla sola
+  riga (stessi filtri, tag, esclusioni e tipo `expense` del report); `status_results` valuta le
+  regole toccate sul **mese della data della spesa**. Se Notion non restituisce ancora la pagina
+  appena creata la riga si aggiunge dai dati salvati (id dall'URL); se c'e, vale la riga letta
+  (per regole e valori), mai contata due volte.
+- `app/status_line_service.py` (sincrono): TOML → `classify` della riga **prima** di aprire Notion
+  (niente letture per entrate, trasferimenti, poker) → gateway nuovo, budget → se nessuna regola e
+  toccata nessuna query → una sola query del mese (niente anno, niente righe senza data).
+- Bot: la conferma parte come prima; lo stato e un task `Application.create_task` con il lavoro in
+  `asyncio.to_thread` (la coda degli update non aspetta), citando il messaggio della spesa
+  (`do_quote`), diviso con `split_message`. Qualunque errore → nessun messaggio, log col solo tipo.
+- **Privacy**: solo utenti in `TELEGRAM_ALLOWED_USER_IDS` in chat privata (stesso `_refusal` di
+  `/budget`); senza allowlist nessuna riga di stato. Le chat **Telegram Business** ora sono
+  rifiutate anche da `/budget` e `/report`.
+- `/annulla`: mentre aspetta Notion e dopo, nessuna riga di stato ancora in calcolo per quella
+  spesa viene inviata (`bot_data["undo_pending_chats"]`, `bot_data["undone_urls"]`).
+- Verifica reale in sola lettura (spesa inventata di novembre 2026 in memoria): valori = report del
+  mese + la spesa; circa 11 s di calcolo (gateway nuovo e risoluzione delle relation), dopo la
+  conferma.
+- Worker DeepSeek: 1 run, 31 passi, circa 0,025 $. Review Codex: 2 P1 + 2 P2 + 1 P3; corretti
+  dall'orchestratore i P1 (chat Business, `/annulla` durante il calcolo), il P2 sulla versione della
+  riga e il P3 (stato lungo diviso). Ricontrollo: 1 P1 (annullamento ancora in attesa di Notion)
+  chiuso dall'orchestratore senza terzo ricontrollo; 1 P2 aperto.
+- Punti aperti (rischi residui accettati): due spese ravvicinate entrambe non ancora visibili in
+  Notion possono sottostimare il conteggio della seconda; una modifica manuale della pagina in
+  Notion (categoria o data) nei secondi del calcolo puo dare uno stato basato sui dati salvati; il
+  set `undone_urls` cresce in memoria di un URL per annullamento (si azzera al riavvio).
+- **Per l'utente**: dopo il merge **riavviare il bot**; serve `TELEGRAM_ALLOWED_USER_IDS` (passo 7)
+  e `config/finance_rules.toml`, altrimenti la riga di stato non compare.
+
+**Passo 9**: buste virtuali. Affidato a un sotto-orchestratore (regole comuni in
+`.tmp/suborchestrator-common.md`, locale).
 
 ## File Locale Privato
 
@@ -154,6 +190,7 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 ## In Attesa Dall'Utente
 
 - Passo 7: `TELEGRAM_ALLOWED_USER_IDS` nel `.env` e riavvio del bot (dopo il merge).
+- Passo 8: riavvio del bot dopo il merge (la riga di stato richiede allowlist e TOML).
 - Riavviare il bot, se acceso, per caricare il passo 2.
 - Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
 - DB `Accantonamenti`: create `Tagliando`, `Bollo Picanto`, `Assicurazione auto` (quota
