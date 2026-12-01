@@ -311,6 +311,8 @@ class NotionGateway:
         prop = cast(dict[str, Any] | None, props.get(prop_name))
         if not prop or prop.get("type") != "number":
             raise ValueError(f"Property '{prop_name}' mancante o non numerica nella busta '{name}'")
+        if "number" not in prop:
+            raise ValueError(f"Property '{prop_name}' senza chiave 'number' nella busta '{name}'")
         number = prop.get("number")
         if number is None:
             if required:
@@ -330,12 +332,17 @@ class NotionGateway:
         prop = cast(dict[str, Any] | None, props.get(prop_name))
         if not prop or prop.get("type") != "date":
             raise ValueError(f"Property '{prop_name}' mancante o non data nella busta '{name}'")
-        date_obj = cast(dict[str, Any] | None, prop.get("date"))
-        start = cast(str | None, (date_obj or {}).get("start"))
-        if not start:
+        if "date" not in prop:
+            raise ValueError(f"Property '{prop_name}' senza chiave 'date' nella busta '{name}'")
+        date_obj = prop.get("date")
+        if date_obj is None:
             if required:
                 raise ValueError(f"Property '{prop_name}' senza valore nella busta '{name}'")
             return None
+        # Vuota solo con null esplicito: un oggetto data senza 'start' testuale e malformato.
+        start = date_obj.get("start") if isinstance(date_obj, dict) else None
+        if not isinstance(start, str) or not start:
+            raise ValueError(f"Property '{prop_name}' con data malformata nella busta '{name}'")
         return self._parse_notion_date(start)
 
     @staticmethod
@@ -344,8 +351,13 @@ class NotionGateway:
         prop = cast(dict[str, Any] | None, props.get("Parole chiave"))
         if not prop or prop.get("type") != "rich_text":
             raise ValueError(f"Property 'Parole chiave' mancante o non testo nella busta '{name}'")
-        parts = cast(list[dict[str, Any]], prop.get("rich_text") or [])
-        text = "".join(str(part.get("plain_text", "")) for part in parts)
+        parts = prop.get("rich_text")
+        # Vuoto solo con lista vuota: ogni parte deve avere un plain_text testuale.
+        if not isinstance(parts, list) or not all(
+            isinstance(part, dict) and isinstance(part.get("plain_text"), str) for part in parts
+        ):
+            raise ValueError(f"Property 'Parole chiave' malformata nella busta '{name}'")
+        text = "".join(cast(str, part["plain_text"]) for part in parts)
         return tuple(keyword.strip() for keyword in text.split(",") if keyword.strip())
 
     # ---------- READ TRANSACTIONS (sola lettura) ----------
