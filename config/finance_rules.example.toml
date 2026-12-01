@@ -40,3 +40,8 @@ limit = "12.50"
 [[budget_exclusions]]
 category = "Abbonamenti"
 tags_any = ["streaming"]
+
+# Buste virtuali: database_id e l'id del database Notion delle buste (accantonamenti e bankroll).
+# Senza questa sezione le buste sono disattivate.
+# [envelopes]
+# database_id = "00000000-0000-0000-0000-000000000000"

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from notion_client import Client
 
+from .analysis.envelopes import Envelope, EnvelopeKind, validate_envelopes
 from .analysis.records import StoredTx
 from .models import NotionTx
 from .settings import settings
@@ -190,6 +191,139 @@ class NotionGateway:
                 "Categorie duplicate in Notion, una con Budget e una senza: " + ", ".join(ambiguous)
             )
         return budgets
+
+    # ---------- READ ENVELOPES (sola lettura) ----------
+
+    def read_envelopes(self, database_id: str) -> list[Envelope]:
+        """
+        Legge le buste virtuali attive dal database ``Accantonamenti`` (sola lettura).
+
+        Pagina come ``read_category_budgets``; le righe con ``Attivo`` diverso da vero vengono
+        saltate senza altre validazioni. ``Tipo``, ``Saldo iniziale`` e ``Data saldo iniziale`` sono
+        obbligatori; gli altri campi sono opzionali. La formula ``Quota mensile`` non viene mai
+        letta. A fine lettura valida l'insieme con :func:`validate_envelopes`.
+        """
+        envelopes: list[Envelope] = []
+        cursor: str | None = None
+        while True:
+            q = cast(
+                dict[str, Any],
+                self.client.databases.query(
+                    database_id=database_id, start_cursor=cursor, page_size=100
+                ),
+            )
+            for page in cast(list[dict[str, Any]], q.get("results", [])):
+                envelope = self._envelope_from_page(page)
+                if envelope is not None:
+                    envelopes.append(envelope)
+            cursor = _next_cursor(q)
+            if cursor is None:
+                break
+        validate_envelopes(envelopes)
+        return envelopes
+
+    def _envelope_from_page(self, page: dict[str, Any]) -> Envelope | None:
+        """Converte una pagina Notion in ``Envelope``; ``None`` se la riga non e attiva."""
+        props = cast(dict[str, Any], page.get("properties", {}))
+        page_id = cast(str, page["id"])
+        active = cast(dict[str, Any] | None, props.get("Attivo"))
+        if not active or active.get("type") != "checkbox":
+            raise ValueError(f"Property 'Attivo' mancante o non checkbox nella busta {page_id}")
+        if active.get("checkbox") is not True:
+            return None
+
+        name = self._extract_title(page)
+        if not name:
+            raise ValueError(f"Busta senza nome (page_id {page_id})")
+
+        tipo_prop = cast(dict[str, Any] | None, props.get("Tipo"))
+        if not tipo_prop or tipo_prop.get("type") != "select":
+            raise ValueError(f"Property 'Tipo' mancante o non select nella busta '{name}'")
+        select = cast(dict[str, Any] | None, tipo_prop.get("select"))
+        kind_name = cast(str | None, (select or {}).get("name"))
+        if not kind_name or not kind_name.strip():
+            raise ValueError(f"Property 'Tipo' senza valore nella busta '{name}'")
+
+        initial_balance = self._envelope_number(props, "Saldo iniziale", name, required=True)
+        target_amount = self._envelope_number(props, "Importo previsto", name)
+        manual_quota = self._envelope_number(props, "Quota manuale", name)
+        period = self._envelope_number(props, "Periodicita (mesi)", name)
+        if period is None:
+            period_months: int | None = None
+        elif period != period.to_integral_value():
+            raise ValueError(
+                f"Property 'Periodicita (mesi)' deve essere intera nella busta '{name}'"
+            )
+        else:
+            period_months = int(period)
+
+        initial_date = self._envelope_date(props, "Data saldo iniziale", name, required=True)
+        due_date = self._envelope_date(props, "Scadenza", name)
+        keywords = self._envelope_keywords(props)
+
+        return Envelope(
+            page_id=page_id,
+            name=name,
+            kind=cast(EnvelopeKind, kind_name),
+            initial_balance=cast(Decimal, initial_balance),
+            initial_date=cast(dt.date, initial_date),
+            target_amount=target_amount,
+            due_date=due_date,
+            period_months=period_months,
+            manual_quota=manual_quota,
+            keywords=keywords,
+        )
+
+    @staticmethod
+    def _envelope_number(
+        props: dict[str, Any], prop_name: str, name: str, *, required: bool = False
+    ) -> Decimal | None:
+        """Numero di una property: ``None`` se opzionale e assente, ``ValueError`` se non valido."""
+        prop = cast(dict[str, Any] | None, props.get(prop_name))
+        if not prop or prop.get("type") != "number":
+            if required:
+                raise ValueError(
+                    f"Property '{prop_name}' mancante o non numerica nella busta '{name}'"
+                )
+            return None
+        number = prop.get("number")
+        if number is None:
+            if required:
+                raise ValueError(f"Property '{prop_name}' senza valore nella busta '{name}'")
+            return None
+        if not isinstance(number, int | float) or isinstance(number, bool):
+            raise ValueError(f"Property '{prop_name}' non numerica nella busta '{name}'")
+        value = Decimal(str(number))
+        if not value.is_finite():
+            raise ValueError(f"Property '{prop_name}' non finita nella busta '{name}'")
+        return value
+
+    def _envelope_date(
+        self, props: dict[str, Any], prop_name: str, name: str, *, required: bool = False
+    ) -> dt.date | None:
+        """Data di una property: ``None`` se opzionale e assente, ``ValueError`` se obbligatoria."""
+        prop = cast(dict[str, Any] | None, props.get(prop_name))
+        if not prop or prop.get("type") != "date":
+            if required:
+                raise ValueError(f"Property '{prop_name}' mancante o non data nella busta '{name}'")
+            return None
+        date_obj = cast(dict[str, Any] | None, prop.get("date"))
+        start = cast(str | None, (date_obj or {}).get("start"))
+        if not start:
+            if required:
+                raise ValueError(f"Property '{prop_name}' senza valore nella busta '{name}'")
+            return None
+        return self._parse_notion_date(start)
+
+    @staticmethod
+    def _envelope_keywords(props: dict[str, Any]) -> tuple[str, ...]:
+        """Parole chiave dal rich_text, divise sulle virgole, senza voci vuote."""
+        prop = cast(dict[str, Any] | None, props.get("Parole chiave"))
+        if not prop or prop.get("type") != "rich_text":
+            return ()
+        parts = cast(list[dict[str, Any]], prop.get("rich_text") or [])
+        text = "".join(str(part.get("plain_text", "")) for part in parts)
+        return tuple(keyword.strip() for keyword in text.split(",") if keyword.strip())
 
     # ---------- READ TRANSACTIONS (sola lettura) ----------
 

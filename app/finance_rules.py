@@ -42,6 +42,7 @@ class FinanceRules:
     review_exclude: tuple[str, ...]
     rules: tuple[Rule, ...]
     budget_exclusions: tuple[BudgetExclusion, ...]
+    envelopes_database_id: str | None = None
 
 
 def _string_list(path: Path, value: object, label: str) -> tuple[str, ...]:
@@ -57,6 +58,8 @@ _RULE_KEYS = frozenset({"id", "name", "type", "limit", "filter", "enabled"})
 _FILTER_KEYS = frozenset({"categories_any", "tags_any"})
 _RESERVED_PREFIXES = ("savings:", "budget:")
 _EXCLUSION_KEYS = frozenset({"category", "tags_any"})
+_ENVELOPES_KEYS = frozenset({"database_id"})
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
 def _section(data: Mapping[str, object], name: str, path: Path) -> Mapping[str, object]:
@@ -247,6 +250,30 @@ def _load_budget_exclusions(
     return tuple(exclusions)
 
 
+def _load_envelopes_database_id(path: Path, data: Mapping[str, object]) -> str | None:
+    """Id del database Notion delle buste dalla sezione opzionale ``[envelopes]``.
+
+    Sezione assente: buste disattivate (``None``). Se presente, ``database_id`` e obbligatorio e
+    deve essere un id Notion di 32 caratteri esadecimali (trattini ammessi, maiuscole ammesse); il
+    valore viene salvato cosi com'e, senza normalizzarlo.
+    """
+    if "envelopes" not in data:
+        return None
+    section = _section(data, "envelopes", path)
+    unknown = sorted(set(section) - _ENVELOPES_KEYS)
+    if unknown:
+        raise ValueError(f"{path}: [envelopes] ha campi sconosciuti: {', '.join(unknown)}")
+    value = section.get("database_id")
+    if not isinstance(value, str):
+        raise ValueError(f"{path}: [envelopes] database_id deve essere una stringa")
+    compact = value.replace("-", "")
+    if len(compact) != 32 or any(ch not in _HEX_DIGITS for ch in compact):
+        raise ValueError(
+            f"{path}: [envelopes] database_id deve essere un id Notion di 32 caratteri esadecimali"
+        )
+    return value
+
+
 def load_finance_rules(path: Path = DEFAULT_RULES_PATH) -> FinanceRules:
     """Legge la configurazione completa delle regole dal TOML.
 
@@ -318,6 +345,7 @@ def load_finance_rules(path: Path = DEFAULT_RULES_PATH) -> FinanceRules:
         review_exclude=review_exclude,
         rules=_load_rules(path, data, known_tags),
         budget_exclusions=_load_budget_exclusions(path, data, known_tags),
+        envelopes_database_id=_load_envelopes_database_id(path, data),
     )
 
 
