@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-01 (passi 1–8 in `main`; passo 9 sul branch `feat/step9-envelopes`, da unire)
+**Ultimo aggiornamento:** 2026-12-01 (Phase 1 completa: passi 1–9 in `main`)
 
 ## Dove Siamo
 
@@ -230,14 +230,17 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 
 ## In Attesa Dall'Utente
 
-- Passo 7: `TELEGRAM_ALLOWED_USER_IDS` nel `.env` e riavvio del bot (dopo il merge).
-- Passo 8: riavvio del bot dopo il merge (la riga di stato richiede allowlist e TOML).
-- Riavviare il bot, se acceso, per caricare il passo 2.
-- Verificare un dato mancante sugli interessi (dettaglio nel file locale; serve al passo 6).
-- Passo 9: riavvio del bot dopo il merge; ribasare le buste segnate "da ribasare" nel report.
+- Aggiungere `TELEGRAM_ALLOWED_USER_IDS=<proprio id Telegram>` al `.env` (senza, `/budget`,
+  `/report` e la riga di stato restano spenti; `/budget` mostra l'id di chi scrive).
+- Riavviare il bot per caricare passi 2–9 e la categoria `AI`.
 - Da dicembre non registrare piu gli accantonamenti mensili (condominio, bollo, tagliando,
   assicurazione): le quote maturano da sole e una riga con quelle parole verrebbe letta come
-  pagamento dalla busta. Dettagli nel file locale.
+  pagamento dalla busta. Registrare solo i pagamenti veri.
+- Ribasare in Notion le buste che il report segna "da ribasare" (il Tagliando da gennaio 2027).
+- Push dei commit su GitHub (lo fa l'utente).
+
+Buco noto accettato: interessi Trade Republic del 1° ottobre 2026 non registrati (circa 11-12 €,
+toccano solo il risparmio di ottobre).
 
 ## Problemi Noti
 
