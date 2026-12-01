@@ -58,6 +58,7 @@ Stack principale:
 - `docs/CHECKPOINT.md`: stato del lavoro e prossimi passi.
 - `docs/orchestration.md`: divisione del lavoro fra Claude Code, worker DeepSeek (OpenCode) e
   Codex; ciclo di un blocco, test prima del codice, modello del brief.
+- `docs/suborchestration.md`: regole per i sotto-agenti che orchestrano un passo intero.
 - `docs/codex-review.md` + `scripts/codex_review.sh`: come lanciare una review indipendente con
   Codex Sol 6.2 High (sola lettura) quando l'utente la chiede.
 - `scripts/*.py`: diagnostica, smoke test LLM e dump tassonomia.

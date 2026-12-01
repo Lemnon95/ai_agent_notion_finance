@@ -10,9 +10,9 @@ Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. **Phase 1 completa**: passi 1–8 in `main`, passo 9 (buste virtuali) fatto sul branch
-`feat/step9-envelopes` in attesa di verifica e merge. Restano punti aperti minori (sotto) e la
-Phase 2, che dipende dalla decisione sull'hosting.
+esistente. **Phase 1 completa al 2026-12-01: passi 1–9 in `main`** (pushati dall'utente),
+`make check` verde (648 test). Punti aperti in ordine di priorita nella sezione "Punti Aperti";
+la Phase 2 dipende dalla decisione sull'hosting.
 
 Fatto il 2026-11-30:
 
@@ -50,7 +50,7 @@ Fatto il 2026-11-30:
 7. **`StoredTx` va in `app/analysis/records.py`** al passo 4: il gateway importa da `analysis`,
    mai il contrario.
 
-## Prossimi Passi (In Ordine)
+## Passi Della Phase 1 (Storico)
 
 Numerazione del "Piano Incrementale" nel design.
 
@@ -176,7 +176,7 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
 - **Per l'utente**: dopo il merge **riavviare il bot**; serve `TELEGRAM_ALLOWED_USER_IDS` (passo 7)
   e `config/finance_rules.toml`, altrimenti la riga di stato non compare.
 
-**Passo 9 – Buste virtuali**: fatto sul branch `feat/step9-envelopes` (non ancora in `main`).
+**Passo 9 – Buste virtuali**: fatto, in `main`.
 
 - `app/analysis/envelopes.py` (puro): `Envelope` validata, quota del ciclo (quota manuale senza
   scadenza, altrimenti `max(0, ceil_cent((previsto − saldo) / mesi))`, mesi <= 0 → 0), quote per
@@ -218,6 +218,37 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
   le buste); quando una busta arriva oltre la scadenza (oggi la prima e a gennaio) il report la
   segna "da ribasare": aggiornare in Notion `Saldo iniziale`, `Data saldo iniziale` (a fine
   giornata, dopo i pagamenti) e la nuova `Scadenza`/`Importo previsto`.
+
+## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
+
+Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra.
+
+1. **Registrazione spese e `/annulla` aperti a chiunque scriva al bot** (preesistente): l'allowlist
+   `TELEGRAM_ALLOWED_USER_IDS` protegge solo `/budget`, `/report` e la riga di stato. Proposta:
+   estenderla a tutti gli handler. E il primo intervento consigliato.
+2. **Riga di stato lenta** (circa 11 s dopo la conferma: gateway nuovo e risoluzione delle
+   relation). Possibile cache per sessione di budget e titoli delle relation.
+3. **Riga di stato con due spese ravvicinate**: se Notion non mostra ancora nessuna delle due, la
+   seconda puo sottostimare il conteggio; una modifica manuale della pagina in Notion nei secondi
+   del calcolo puo dare uno stato basato sui dati salvati.
+4. **Report, casi rari**: abbinamento greedy dei trasferimenti (piu categorie di trasferimento
+   sulla stessa riga; piu coppie uguali ai bordi di mesi adiacenti); il ribasamento di una busta
+   riscrive la classificazione dei mesi passati (limite del design).
+5. **Minori**: un errore di validazione del TOML puo ripetere su stderr il valore respinto (solo
+   terminale locale); il client HTTP del gateway dei report non viene chiuso esplicitamente;
+   `undone_urls` cresce in memoria fino al riavvio; il JSON di `month_check` ha sempre le chiavi
+   delle buste.
+6. **Rinviati dal design**: saldo della busta nella riga di stato dopo un pagamento collegato,
+   comando `/accantonamenti`, relation `Accantonamento` compilata dall'LLM.
+7. **Dati**: interessi Trade Republic del 1° ottobre 2026 non registrati (buco accettato); le
+   2 righe "Poker Money to Siviglia" (2023) restano non etichettate per scelta dell'utente.
+
+## Prossimi Passi Possibili
+
+- Punto aperto 1 (allowlist su tutti gli handler).
+- Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
+  `Subscriptions` e notifiche programmate con deduplica.
+- Domande aperte del design (rimborsi, storage per Phase 2–3, schema del DB `Subscriptions`).
 
 ## File Locale Privato
 

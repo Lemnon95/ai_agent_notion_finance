@@ -116,3 +116,32 @@ modificati, scelte, ambiguita, rischi, test che ritieni sbagliati. Comandi conse
 <elenco>. Se serve allargare il perimetro o lo stesso errore si ripete, aggiorna il rapporto e
 fermati.
 ```
+
+## Sotto-Orchestratori Per Passo
+
+Per lavori lunghi l'orchestratore principale puo delegare un passo intero a un sotto-agente
+Claude che ripete questo ciclo (test, worker, review, correzioni) e riporta. Regole e formato del
+rapporto: [`suborchestration.md`](suborchestration.md). I passi si lanciano **uno alla volta**
+(toccano gli stessi file); il merge lo fa l'orchestratore principale dopo la sua verifica.
+
+## Lezioni Apprese (Phase 1, 2026-11-30/12-01)
+
+- **Costi**: 14 run del worker, circa 0,25 $ in tutto (0,01–0,03 $ per run, 14–42 passi). Il
+  costo vero e la quota Claude e Codex: brief precisi e un risultato verificabile per run.
+- **`make check` in pipeline**: con `| grep` serve `set -o pipefail` e controllare
+  `${PIPESTATUS[0]}`, altrimenti un fallimento sembra un successo.
+- **mypy strict sui test**: un `# type: ignore` inutile e un errore; i test scritti
+  dall'orchestratore vanno passati a `mypy` prima del commit red.
+- **Test toccati nel commit del worker**: capita che l'orchestratore corregga la tipizzazione dei
+  propri test prima del commit; si controlla sempre il diff (`git diff <red> <feat> -- tests`) e si
+  accettano solo annotazioni, mai asserzioni.
+- **Review Codex**: in media 2–7 P1 al primo giro su blocchi che toccano soldi o Notion, quasi
+  sempre fondati (letture parziali → `OK`, privacy, doppi conteggi, contesto `Decimal`). Dopo il
+  ricontrollo ci si ferma: le correzioni residue banali le fa l'orchestratore, il resto diventa
+  punto aperto nel checkpoint.
+- **`scripts/codex_review.sh`**: la copia del `.jsonl` dal disco Windows puo fallire (permessi):
+  se il rapporto `.md` esiste, copiarlo a mano; l'uscita 1 dello script non implica review fallita.
+- **Limite d'uso di Claude**: un sotto-agente fermato dal limite riprende col suo contesto
+  (messaggio all'agente) dopo il reset; prima di riprenderlo verificare lo stato del repository.
+- **File per l'utente**: proposte da approvare in linguaggio semplice, raggruppate, con le sole
+  decisioni da prendere in evidenza (un primo elenco tecnico non era comprensibile).
