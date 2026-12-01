@@ -483,3 +483,37 @@ def test_envelope_rebased_in_the_report_month_shows_its_initial_balance() -> Non
     assert nov["Revisione caldaia"].balance == Decimal("50.00")
     assert nov["Revisione caldaia"].month_quota == Decimal("0.00")
     assert nov["Gioco Online"].balance == Decimal("100.00")
+
+
+# --- review del passo 9 --------------------------------------------------------------------
+
+
+def test_rows_without_any_category_are_never_linked() -> None:
+    row = tx("t1", "10", dt.date(2027, 1, 10), "caldaia")
+
+    assert matching_envelopes(row, [env()]) == ()
+    result = _reports([env()], [row], JAN_START, JAN_END)["Revisione caldaia"]
+    assert result.page_ids == ()
+
+
+def test_validation_ignores_the_callers_decimal_context() -> None:
+    import decimal
+
+    with decimal.localcontext() as ctx:
+        ctx.prec = 2
+        ctx.traps[decimal.Inexact] = True
+        ctx.traps[decimal.Rounded] = True
+        envelope = env(initial_balance="123.45", target_amount="1234.56")
+        assert cycle_quota(envelope) == Decimal("277.78")
+
+
+@pytest.mark.parametrize("field", ["initial_balance", "target_amount"])
+def test_amounts_with_too_many_decimals_are_rejected(field: str) -> None:
+    with pytest.raises(ValueError, match="Busta Strana"):
+        env("Busta Strana", **{field: "1.00000000001"})
+
+
+def test_quota_is_rounded_up_from_the_exact_value() -> None:
+    tiny = env(initial_balance="-0.0000000001", target_amount="0.03", due_date=dt.date(2027, 2, 1))
+
+    assert cycle_quota(tiny) == Decimal("0.02")

@@ -334,7 +334,7 @@ ENV_ROWS = [
 ]
 
 
-def test_envelopes_are_read_once_and_the_single_query_starts_after_the_rebase() -> None:
+def test_envelopes_are_read_once_and_the_single_query_covers_the_rebase_day() -> None:
     gateway = FakeGateway(ENV_ROWS, UNDATED, envelopes=[CALDAIA])
 
     load_month_report(lambda: gateway, CFG_ENV, year=2026, month=3, today=dt.date(2026, 3, 20))
@@ -342,7 +342,9 @@ def test_envelopes_are_read_once_and_the_single_query_starts_after_the_rebase() 
     assert gateway.calls == [
         ("budgets",),
         ("envelopes", ENV_DB),
-        ("query", dt.date(2025, 12, 1), dt.date(2026, 4, 1), False),
+        # dal giorno della data saldo: un orario a cavallo della mezzanotte (UTC/Roma) non si
+        # perde; il motore conta comunque solo le date locali successive.
+        ("query", dt.date(2025, 11, 30), dt.date(2026, 4, 1), False),
         ("query", dt.date(1900, 1, 1), dt.date(1900, 1, 1), True),
     ]
 

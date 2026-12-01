@@ -35,9 +35,13 @@ class FakeDatabases:
         self.props = props
         self.pages = pages
         self.queries: list[dict[str, Any]] = []
+        # Schema per database diversi da quello delle transazioni (es. buste).
+        self.schemas: dict[str, dict[str, Any]] = {}
+        self.retrieved: list[str] = []
 
     def retrieve(self, db_id: str) -> dict[str, Any]:
-        return {"properties": self.props}
+        self.retrieved.append(db_id)
+        return {"properties": self.schemas.get(db_id, self.props)}
 
     def query(self, **kwargs: Any) -> dict[str, Any]:
         self.queries.append(kwargs)
@@ -871,7 +875,28 @@ def _env_gateway(
             ENV_DB: pages,
         },
     )
+    client.databases.schemas[ENV_DB] = _env_schema()
     return gateway, client
+
+
+ENV_SCHEMA_TYPES = {
+    "Name": "title",
+    "Tipo": "select",
+    "Saldo iniziale": "number",
+    "Data saldo iniziale": "date",
+    "Importo previsto": "number",
+    "Scadenza": "date",
+    "Periodicita (mesi)": "number",
+    "Quota manuale": "number",
+    "Quota mensile": "formula",
+    "Parole chiave": "rich_text",
+    "Attivo": "checkbox",
+}
+
+
+def _env_schema(**overrides: str | None) -> dict[str, Any]:
+    types: dict[str, str | None] = {**ENV_SCHEMA_TYPES, **overrides}
+    return {name: {"type": kind} for name, kind in types.items() if kind is not None}
 
 
 def test_read_envelopes_parses_active_envelopes_and_paginates(monkeypatch: MonkeyPatch) -> None:
@@ -991,6 +1016,69 @@ def test_read_envelopes_validates_the_whole_set(monkeypatch: MonkeyPatch) -> Non
 def test_read_envelopes_refuses_incomplete_pagination(monkeypatch: MonkeyPatch) -> None:
     gateway, client = _env_gateway(monkeypatch, [_env_page("e1", "Revisione caldaia")])
     client.databases = BrokenCursorDatabases(client.databases.props, client.databases.pages, [])
+    client.databases.schemas[ENV_DB] = _env_schema()
 
     with pytest.raises(RuntimeError, match="paginazione"):
+        gateway.read_envelopes(ENV_DB)
+
+
+# ---------- review del passo 9: schema e tipi delle buste ----------
+
+
+@pytest.mark.parametrize(
+    ("override", "prop"),
+    [
+        ({"Parole chiave": "select"}, "Parole chiave"),
+        ({"Attivo": None}, "Attivo"),
+        ({"Saldo iniziale": "rich_text"}, "Saldo iniziale"),
+        ({"Scadenza": None}, "Scadenza"),
+        ({"Tipo": "multi_select"}, "Tipo"),
+        ({"Quota manuale": None}, "Quota manuale"),
+    ],
+)
+def test_read_envelopes_checks_the_database_schema_even_when_empty(
+    monkeypatch: MonkeyPatch, override: dict[str, str | None], prop: str
+) -> None:
+    gateway, client = _env_gateway(monkeypatch, [])
+    client.databases.schemas[ENV_DB] = _env_schema(**override)
+
+    with pytest.raises(ValueError, match=prop):
+        gateway.read_envelopes(ENV_DB)
+
+
+def test_read_envelopes_with_a_valid_empty_database_returns_nothing(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    gateway, client = _env_gateway(monkeypatch, [])
+
+    assert gateway.read_envelopes(ENV_DB) == []
+    assert ENV_DB in client.databases.retrieved
+
+
+def test_read_envelopes_rejects_a_non_boolean_active_value(monkeypatch: MonkeyPatch) -> None:
+    gateway, _ = _env_gateway(monkeypatch, [_env_page("e1", "Revisione caldaia", attivo=None)])
+
+    with pytest.raises(ValueError, match="Attivo"):
+        gateway.read_envelopes(ENV_DB)
+
+
+def test_read_envelopes_rejects_keywords_of_the_wrong_type_on_a_row(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    page = _env_page("e1", "Revisione caldaia")
+    page["properties"]["Parole chiave"] = {"type": "select", "select": {"name": "caldaia"}}
+    gateway, _ = _env_gateway(monkeypatch, [page])
+
+    with pytest.raises(ValueError, match="Parole chiave"):
+        gateway.read_envelopes(ENV_DB)
+
+
+def test_read_envelopes_rejects_optional_numbers_of_the_wrong_type_on_a_row(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    page = _env_page("e1", "Revisione caldaia")
+    page["properties"]["Quota manuale"] = {"type": "rich_text", "rich_text": []}
+    gateway, _ = _env_gateway(monkeypatch, [page])
+
+    with pytest.raises(ValueError, match="Quota manuale"):
         gateway.read_envelopes(ENV_DB)
