@@ -18,6 +18,19 @@ from .taxonomy import Taxonomy
 
 LOCAL_TZ = ZoneInfo("Europe/Rome")
 RELATION_PROPS = ("Account", "Outcome", "Income")
+# Schema atteso del DB delle buste (la formula "Quota mensile" non si legge e non si controlla).
+ENVELOPE_PROPS = {
+    "Name": "title",
+    "Tipo": "select",
+    "Saldo iniziale": "number",
+    "Data saldo iniziale": "date",
+    "Importo previsto": "number",
+    "Scadenza": "date",
+    "Periodicita (mesi)": "number",
+    "Quota manuale": "number",
+    "Parole chiave": "rich_text",
+    "Attivo": "checkbox",
+}
 
 
 class StalePageError(RuntimeError):
@@ -202,7 +215,20 @@ class NotionGateway:
         saltate senza altre validazioni. ``Tipo``, ``Saldo iniziale`` e ``Data saldo iniziale`` sono
         obbligatori; gli altri campi sono opzionali. La formula ``Quota mensile`` non viene mai
         letta. A fine lettura valida l'insieme con :func:`validate_envelopes`.
+
+        Prima delle righe verifica lo schema del database (anche se e vuoto): una property mancante
+        o di tipo diverso solleva ``ValueError``, cosi un database rinominato o malformato non passa
+        mai per "nessuna busta". Nelle righe attive ogni property deve avere il tipo atteso.
         """
+        db = cast(dict[str, Any], self.client.databases.retrieve(database_id))
+        schema = cast(dict[str, Any], db.get("properties", {}))
+        for prop_name, expected in ENVELOPE_PROPS.items():
+            actual = cast(dict[str, Any], schema.get(prop_name) or {}).get("type")
+            if actual != expected:
+                raise ValueError(
+                    f"DB delle buste: property '{prop_name}' mancante o di tipo {actual!r}, "
+                    f"atteso '{expected}'"
+                )
         envelopes: list[Envelope] = []
         cursor: str | None = None
         while True:
@@ -229,7 +255,10 @@ class NotionGateway:
         active = cast(dict[str, Any] | None, props.get("Attivo"))
         if not active or active.get("type") != "checkbox":
             raise ValueError(f"Property 'Attivo' mancante o non checkbox nella busta {page_id}")
-        if active.get("checkbox") is not True:
+        checked = active.get("checkbox")
+        if not isinstance(checked, bool):
+            raise ValueError(f"Property 'Attivo' senza valore booleano nella busta {page_id}")
+        if not checked:
             return None
 
         name = self._extract_title(page)
@@ -259,7 +288,7 @@ class NotionGateway:
 
         initial_date = self._envelope_date(props, "Data saldo iniziale", name, required=True)
         due_date = self._envelope_date(props, "Scadenza", name)
-        keywords = self._envelope_keywords(props)
+        keywords = self._envelope_keywords(props, name)
 
         return Envelope(
             page_id=page_id,
@@ -281,11 +310,7 @@ class NotionGateway:
         """Numero di una property: ``None`` se opzionale e assente, ``ValueError`` se non valido."""
         prop = cast(dict[str, Any] | None, props.get(prop_name))
         if not prop or prop.get("type") != "number":
-            if required:
-                raise ValueError(
-                    f"Property '{prop_name}' mancante o non numerica nella busta '{name}'"
-                )
-            return None
+            raise ValueError(f"Property '{prop_name}' mancante o non numerica nella busta '{name}'")
         number = prop.get("number")
         if number is None:
             if required:
@@ -304,9 +329,7 @@ class NotionGateway:
         """Data di una property: ``None`` se opzionale e assente, ``ValueError`` se obbligatoria."""
         prop = cast(dict[str, Any] | None, props.get(prop_name))
         if not prop or prop.get("type") != "date":
-            if required:
-                raise ValueError(f"Property '{prop_name}' mancante o non data nella busta '{name}'")
-            return None
+            raise ValueError(f"Property '{prop_name}' mancante o non data nella busta '{name}'")
         date_obj = cast(dict[str, Any] | None, prop.get("date"))
         start = cast(str | None, (date_obj or {}).get("start"))
         if not start:
@@ -316,11 +339,11 @@ class NotionGateway:
         return self._parse_notion_date(start)
 
     @staticmethod
-    def _envelope_keywords(props: dict[str, Any]) -> tuple[str, ...]:
+    def _envelope_keywords(props: dict[str, Any], name: str) -> tuple[str, ...]:
         """Parole chiave dal rich_text, divise sulle virgole, senza voci vuote."""
         prop = cast(dict[str, Any] | None, props.get("Parole chiave"))
         if not prop or prop.get("type") != "rich_text":
-            return ()
+            raise ValueError(f"Property 'Parole chiave' mancante o non testo nella busta '{name}'")
         parts = cast(list[dict[str, Any]], prop.get("rich_text") or [])
         text = "".join(str(part.get("plain_text", "")) for part in parts)
         return tuple(keyword.strip() for keyword in text.split(",") if keyword.strip())

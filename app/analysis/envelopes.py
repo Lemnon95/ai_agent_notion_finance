@@ -43,6 +43,17 @@ ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 
 
+# Al massimo 10 decimali: con il tetto MAX_AMOUNT le differenze restano esatte nella precisione del
+# contesto, quindi l'arrotondamento per eccesso parte dal valore esatto.
+MAX_DECIMALS = 10
+
+
+def _too_many_decimals(value: Decimal) -> bool:
+    """Vero se un importo finito ha piu di ``MAX_DECIMALS`` cifre decimali."""
+    exponent = value.as_tuple().exponent
+    return isinstance(exponent, int) and exponent < -MAX_DECIMALS
+
+
 def _month_index(year: int, month: int) -> int:
     """Indice assoluto del mese, per confrontare mesi di anni diversi."""
     return year * 12 + (month - 1)
@@ -68,7 +79,12 @@ class Envelope:
             raise ValueError(f"Busta senza nome (page_id {self.page_id})")
         if self.kind not in ("accantonamento", "bankroll"):
             self._error("Tipo", f"valore non ammesso: {self.kind!r}")
-        if not self.initial_balance.is_finite() or abs(self.initial_balance) >= MAX_AMOUNT:
+        # copy_abs e i confronti sono esatti: non dipendono dal contesto decimale di chi chiama.
+        if (
+            not self.initial_balance.is_finite()
+            or self.initial_balance.copy_abs() >= MAX_AMOUNT
+            or _too_many_decimals(self.initial_balance)
+        ):
             self._error("Saldo iniziale", "importo non valido")
         if self.target_amount is not None:
             self._check_amount("Importo previsto", self.target_amount)
@@ -96,7 +112,7 @@ class Envelope:
         raise ValueError(f"Busta '{self.name}' - {prop}: {detail}")
 
     def _check_amount(self, prop: str, value: Decimal) -> None:
-        if not value.is_finite() or value < 0 or value >= MAX_AMOUNT:
+        if not value.is_finite() or value < 0 or value >= MAX_AMOUNT or _too_many_decimals(value):
             self._error(prop, "importo non valido")
 
     def _validate_bankroll(self) -> None:
@@ -143,7 +159,10 @@ def cycle_quota(envelope: Envelope) -> Decimal | None:
     if months <= 0:
         return ZERO
     target = envelope.target_amount if envelope.target_amount is not None else ZERO
-    with localcontext(_CONTEXT):
+    # Differenza esatta (importi limitati in grandezza e decimali); la divisione arrotonda per
+    # eccesso, quindi ceil_cent non puo scendere sotto il valore esatto.
+    with localcontext(_CONTEXT) as ctx:
+        ctx.rounding = ROUND_CEILING
         raw = (target - envelope.initial_balance) / Decimal(months)
     return max(ZERO, ceil_cent(raw))
 
@@ -201,7 +220,8 @@ def matching_envelopes(tx: StoredTx, envelopes: Iterable[Envelope]) -> tuple[Env
     ``name``. Il bankroll non si collega per parole chiave. La prima voce e quella a cui la riga
     viene attribuita; piu di una e un'ambiguita che il report segnala.
     """
-    if tx.date is None:
+    # Serve una direzione (Outcome o Income): una riga senza categoria resta non classificata.
+    if tx.date is None or not (tx.outcome_categories or tx.income_categories):
         return ()
     matches = [
         envelope

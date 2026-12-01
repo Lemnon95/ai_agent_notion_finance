@@ -281,17 +281,23 @@ def test_keywords_match_whole_words_case_insensitively() -> None:
     envelopes = [env()]
     day = dt.date(2026, 12, 5)
 
-    assert matching_envelopes(tx("t1", "10", day, "Revisione CALDAIA casa"), envelopes)
-    assert not matching_envelopes(tx("t2", "10", day, "caldaiaxyz"), envelopes)
-    assert not matching_envelopes(tx("t3", "10", day, "caldaie"), envelopes)
+    assert matching_envelopes(
+        tx("t1", "10", day, "Revisione CALDAIA casa", outcome=("Casa",)), envelopes
+    )
+    assert not matching_envelopes(tx("t2", "10", day, "caldaiaxyz", outcome=("Casa",)), envelopes)
+    assert not matching_envelopes(tx("t3", "10", day, "caldaie", outcome=("Casa",)), envelopes)
 
 
 def test_multi_word_keywords_match_as_a_phrase() -> None:
     envelopes = [manual()]
     day = dt.date(2026, 12, 5)
 
-    assert matching_envelopes(tx("t1", "10", day, "rata Spese  Comuni dicembre"), envelopes)
-    assert not matching_envelopes(tx("t2", "10", day, "spese varie comuni"), envelopes)
+    assert matching_envelopes(
+        tx("t1", "10", day, "rata Spese  Comuni dicembre", outcome=("Casa",)), envelopes
+    )
+    assert not matching_envelopes(
+        tx("t2", "10", day, "spese varie comuni", outcome=("Casa",)), envelopes
+    )
 
 
 @pytest.mark.parametrize(
@@ -306,7 +312,7 @@ def test_multi_word_keywords_match_as_a_phrase() -> None:
 def test_only_rows_strictly_after_the_rebase_date_are_linked(
     date: dt.date | None, linked: bool
 ) -> None:
-    row = tx("t1", "10", date, "caldaia")
+    row = tx("t1", "10", date, "caldaia", outcome=("Casa",))
     assert bool(matching_envelopes(row, [env()])) is linked
     assert sinking_matcher([env()])(row) is linked
 
@@ -320,7 +326,7 @@ def test_bankroll_never_links_rows_by_keyword() -> None:
 def test_ambiguous_rows_list_every_match_in_name_order() -> None:
     alfa = env("Alfa", keywords=("tassa",))
     beta = env("Beta", keywords=("tassa rifiuti",))
-    row = tx("t1", "10", dt.date(2026, 12, 5), "tassa rifiuti")
+    row = tx("t1", "10", dt.date(2026, 12, 5), "tassa rifiuti", outcome=("Casa",))
 
     assert matching_envelopes(row, [beta, alfa]) == (alfa, beta)
 
@@ -510,7 +516,8 @@ def test_validation_ignores_the_callers_decimal_context() -> None:
 @pytest.mark.parametrize("field", ["initial_balance", "target_amount"])
 def test_amounts_with_too_many_decimals_are_rejected(field: str) -> None:
     with pytest.raises(ValueError, match="Busta Strana"):
-        env("Busta Strana", **{field: "1.00000000001"})
+        kwargs: dict[str, Any] = {field: "1.00000000001"}
+        env("Busta Strana", **kwargs)
 
 
 def test_quota_is_rounded_up_from_the_exact_value() -> None:

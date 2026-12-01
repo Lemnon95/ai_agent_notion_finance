@@ -55,7 +55,7 @@ def load_month_report(
 
     Le letture seguono lo stesso ordine dello script: budget, eventuali buste virtuali, una sola
     query del periodo con un giorno di margine ai bordi e una query delle righe senza data. Se le
-    buste sono configurate la query parte dalla data saldo piu vecchia (giorno dopo) cosi ogni
+    buste sono configurate la query parte dalla data saldo piu vecchia (compresa) cosi ogni
     saldo ha tutte le righe che lo muovono; la lettura delle buste avviene una volta sola. Qualunque
     eccezione durante le letture (o durante la costruzione delle regole dai budget) produce un
     report ``UNKNOWN`` con le sole regole del TOML, senza propagare il messaggio; ``on_error``
@@ -81,7 +81,10 @@ def load_month_report(
         first = min(
             dt.date(year, 1, 1),
             start - tomorrow,
-            *(envelope.initial_date + tomorrow for envelope in envelopes),
+            # Dal giorno della data saldo (non dal successivo): una riga con orario a cavallo della
+            # mezzanotte non si perde nel filtro di Notion; il motore conta solo le date locali
+            # strettamente successive.
+            *(envelope.initial_date for envelope in envelopes),
         )
         all_rows = gateway.query_transactions(first, end + tomorrow)
         rows = [r for r in all_rows if r.date is not None and margin_start <= r.date]
