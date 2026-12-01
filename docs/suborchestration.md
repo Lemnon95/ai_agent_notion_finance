@@ -41,8 +41,9 @@ Sei il sotto-orchestratore di **un solo passo** del progetto FinanceGuardian, ne
      ```
 
    - Dopo il worker, sempre:
-     - `git diff --name-only <commit dei test red> -- tests` deve essere **vuoto** (il worker non tocca
-       i test; se li ha toccati, scarta quelle modifiche);
+     - prima di committare il lavoro del worker, `git diff --name-only -- tests` e
+       `git status --short -- tests` devono essere **vuoti** (il worker non tocca i test; se li ha
+       toccati, scarta quelle modifiche). Le tue correzioni ai test vanno in un commit separato;
      - costo e passi:
 
        ```bash

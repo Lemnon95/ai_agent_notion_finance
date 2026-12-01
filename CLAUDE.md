@@ -54,8 +54,10 @@ sono i valori ammessi a runtime.
   iniettare un servizio finto.
 - Dipendenze: modifica `requirements.in`/`requirements-dev.in` e lancia `make lock`; i
   `requirements*.txt` sono lockfile generati da pip-tools, non editarli a mano.
-- `.claude/settings.json` nega la lettura di `.env` e chiede conferma per i target che usano
-  Notion/LLM/Telegram reali.
+- `.claude/settings.json` nega la lettura di `.env` e chiede conferma per alcuni target con
+  servizi reali (`bot`, `bot-env`, `run`, `smoke-llm*`, `schema-verify`, `taxonomy-dump`, `clean`).
+  Non coperti: `month-check`, `review-labels` (leggono Notion) e `review-labels-apply` (scrive su
+  Notion solo con `CONFIRM=1`, flag dello script, non conferma di Claude).
 - Hosting: studio di fattibilita del 2026-11-11 in `docs/hosting-feasibility.md`. Scelta AWS Lambda
   (webhook), non implementata; il pacchetto supera i 250 MB per colpa di litellm. Leggilo prima di
   toccare deploy o webhook.

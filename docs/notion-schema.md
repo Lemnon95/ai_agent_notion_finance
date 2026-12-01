@@ -22,7 +22,7 @@ Proprieta richieste dal codice:
 - `Account`: `relation` verso `Accounts`
 - `Outcome`: `relation` verso `Outcome`
 - `Income`: `relation` verso `Income`
-- `Notes`: `text`, opzionale ma supportata dal bot
+- `Notes`: `rich_text`, opzionale ma supportata dal bot
 
 Regole applicative:
 
@@ -107,14 +107,15 @@ reale sta solo nel file locale). Modello e regole di calcolo in
 | `Importo previsto` | `number` € | con `Scadenza` | spesa attesa alla scadenza |
 | `Scadenza` | `date` | no | senza scadenza serve la `Quota manuale` |
 | `Periodicita (mesi)` | `number` intero | no | solo informativa (per il ribasamento manuale) |
-| `Quota manuale` | `number` € | senza `Scadenza` | vietata se c'e la scadenza |
+| `Quota manuale` | `number` € | per un `accantonamento` senza `Scadenza` | vietata se c'e la scadenza e sul bankroll |
 | `Quota mensile` | `formula` | — | solo visualizzazione: il motore non la legge, ricalcola la quota |
 | `Parole chiave` | `rich_text` | no | separate da virgola, abbinate al `Name` delle transazioni a parola intera; vietate sul bankroll |
 | `Attivo` | `checkbox` | si | le righe non attive vengono ignorate senza altri controlli |
 
 Una riga attiva incoerente (property mancante, tipo sconosciuto, numero non valido, scadenza senza
 importo previsto, quota manuale insieme alla scadenza, nomi duplicati, due bankroll) rende il report
-`UNKNOWN` con un errore che nomina la busta.
+`UNKNOWN`. L'errore interno nomina la busta, ma bot e `month_check` mostrano solo "Notion non
+raggiungibile" (il dettaglio non arriva all'utente: punto aperto nel checkpoint).
 
 ## Trasferimenti
 

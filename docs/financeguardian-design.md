@@ -1,8 +1,7 @@
 # FinanceGuardian: Budget, Regole E Analisi Nel Bot
 
 **Data:** 2026-11-27
-**Stato (2026-12-01):** design concordato e rivisto. Phase 1 implementata (passi 1–9; il 9 sul
-branch `feat/step9-envelopes` finche non viene unito). Stato del lavoro e prossimi passi:
+**Stato (2026-12-01):** design concordato e rivisto. Phase 1 implementata (passi 1–9 in `main`). Stato del lavoro e prossimi passi:
 [`CHECKPOINT.md`](CHECKPOINT.md).
 
 ## Origine
@@ -99,7 +98,7 @@ Aggiornata il 2026-11-30 dopo la revisione Codex. Dove questa sezione e le "Deci
 app/
   (lato scrittura esistente)
   notion_gateway.py   query_transactions(start, end)   # fatto: sola lettura, paginata
-                      update_categories(...)           # da fare: per lo script di revisione
+                      update_categories(...)           # fatto: per lo script di revisione
   analysis/           # puro: niente I/O, niente LLM
     records.py        # StoredTx (spostato da app/models.py)
     ledger.py         # assegnazione del tipo + anomalie
@@ -187,8 +186,10 @@ Precisazioni del passo 5 (2026-11-30, dopo la review Codex):
   vuote; un filtro vuoto e rifiutato.
 - Nel TOML uno `spending_limit` deve filtrare almeno un tag: i limiti di sola categoria vengono
   solo dalla property `Budget` di Notion. Prefissi di id riservati: `budget:` e `savings:`.
-- `Budget` = 0 e un limite valido ("non spendere"); negativo, malformato o ambiguo (categoria
-  duplicata con budget diversi o con e senza budget) e un errore.
+- `Budget` = 0 e un limite valido ("non spendere"); un valore negativo, non numerico/non finito o
+  ambiguo (categoria duplicata con budget diversi o con e senza budget) e un errore. Una property
+  `Budget` mancante o di tipo diverso da `number` vale invece come "nessun budget" (punto aperto:
+  manca la verifica dello schema di `Outcome`).
 - Le `budget_exclusions` valgono solo per i budget di categoria di Notion e solo per le righe che
   hanno la categoria esclusa.
 - `[classification] transfer_categories` e obbligatorio; nomi vuoti rifiutati.
@@ -297,7 +298,8 @@ barbiere 1/2 visite ✅ (20,00/40 ✅), rettifica 40,00 ⚠️. La fixture deve 
 rispettate e violate, trasferimenti a due righe e transazioni con piu categorie.
 
 **Niente dati finanziari reali nel repository**, anche se privato: ne documenti ne fixture. Le
-fixture in `tests/fixtures/` sono sintetiche. L'utente ha un'analisi reale di novembre 2026 che si
+nuove fixture sono sintetiche; eccezione concordata con l'utente il 2026-11-30:
+`tests/fixtures/transaction_regressions.json` (preesistente, derivata da righe reali) resta com'e. L'utente ha un'analisi reale di novembre 2026 che si
 riconcilia; puo servire a verificare a mano l'output di `scripts/month_check.py`, ma resta fuori
 dal repo.
 
@@ -453,8 +455,8 @@ tracciato in Notion: il bankroll misura la parte sui conti.
   stesso mese della data saldo o prima (mesi <= 0) la quota e 0. Dopo il mese di scadenza nessuna
   quota e stato "da ribasare"; saldo negativo → "scoperta" (entrambi possibili).
 - **Collegamento**: parole chiave a parola intera sul `Name`, solo righe con `Outcome` o `Income`
-  e data **strettamente successiva** alla data saldo; per questo i mesi passati non cambiano tipo
-  (novembre 2026 identico a prima). Precedenza della tabella: `adjustment` e `poker` vincono, una
+  e data **strettamente successiva** alla data saldo; per questo, all'introduzione delle buste, i
+  mesi precedenti alla data saldo non hanno cambiato tipo (vedi il limite noto sul ribasamento). Precedenza della tabella: `adjustment` e `poker` vincono, una
   riga di trasferimento o legacy con una parola chiave diventa `sinking`.
 - **Riga su piu buste**: attribuita alla prima per nome (senza maiuscole) e `page_id`, contata una
   volta sola; il report la segnala con l'anomalia "collegata a più buste". Scelta deterministica e

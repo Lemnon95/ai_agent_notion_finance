@@ -32,13 +32,13 @@ Stack principale:
   idempotenza e salva su Notion.
 - `app/rule_parser.py`: parser deterministico per casi semplici e trasferimenti chiari; si
   astiene sui testi di poker e apparamento.
-- `app/finance_rules.py`: legge `config/finance_rules.toml` (ignorato da git); per ora solo
-  `[checks] poker_hints`.
+- `app/finance_rules.py`: legge `config/finance_rules.toml` (ignorato da git): classificazione,
+  tag, controlli, obiettivi di risparmio, regole, esclusioni e buste (`load_finance_rules`).
 - `app/idempotency.py`: cache TTL in-memory per evitare duplicati immediati.
 - `app/observability.py`: helper di logging strutturato.
 - `app/llm.py`: prompt runtime, JSON schema dinamico e chiamata LiteLLM.
-- `app/models.py`: modelli Pydantic e validazioni di transazione; `StoredTx` (riga letta da
-  Notion, da spostare in `app/analysis/`).
+- `app/models.py`: modelli Pydantic e validazioni di transazione; re-export di `StoredTx`
+  (definito in `app/analysis/records.py`).
 - `app/notion_gateway.py`: lettura schema/tassonomia Notion, creazione pagine e lettura delle
   transazioni di un periodo (`query_transactions`).
 - `app/taxonomy.py`: singleton mutabile con account/categorie lette da Notion.
@@ -188,19 +188,20 @@ dipendenze runtime occupano 298 MB contro il limite di 250 MB dello zip Lambda; 
 consigliata e sostituire litellm con l'SDK `openai`. Leggi il documento prima di lavorare su
 deploy, webhook o stato persistente.
 
-## FinanceGuardian (Budget E Regole, Pianificato)
+## FinanceGuardian (Budget E Regole, Phase 1 Implementata)
 
 Il 2026-11-27 e stata concordata un'estensione del bot: motore deterministico di regole di budget
 che legge le transazioni da Notion, feedback dopo ogni spesa, comandi `/budget` e `/report`, poi
 consigli AI e una Telegram Mini App. Il 2026-11-30 il design e stato rivisto: limiti di spesa
 dalla property `Budget` delle categorie Notion, buste virtuali per accantonamenti e bankroll
-poker, categorie `Poker` e `Apparamento` etichettate dall'LLM al salvataggio. Implementato finora
-solo `NotionGateway.query_transactions`. Decisioni, proposte e piano in
+poker, categorie `Poker` e `Apparamento` etichettate dall'LLM al salvataggio. La Phase 1 (passi
+1–9: motore, regole, report, `/budget`, `/report`, riga di stato, buste) e in `main`: stato e
+punti aperti in [`docs/CHECKPOINT.md`](docs/CHECKPOINT.md). Decisioni, proposte e piano in
 [`docs/financeguardian-design.md`](docs/financeguardian-design.md): leggilo prima di lavorare su
 budget, regole, report o analisi.
 
 Principio di architettura: **l'LLM classifica al salvataggio, il motore legge le etichette**. Il
-codice di `app/analysis/` (quando esistera) resta puro: niente I/O, niente LLM, `Decimal`, stesso
+codice di `app/analysis/` resta puro: niente I/O, niente LLM, `Decimal`, stesso
 input → stesso output.
 
 ## Rischi E Gotcha

@@ -47,8 +47,8 @@ Fatto il 2026-11-30:
    `[envelopes] database_id`. Decisioni di dettaglio in "Decisioni Del Passo 9" del design.
 6. **Configurazione personale fuori da git**: `config/finance_rules.toml` ignorato, committato solo
    `config/finance_rules.example.toml` con valori inventati.
-7. **`StoredTx` va in `app/analysis/records.py`** al passo 4: il gateway importa da `analysis`,
-   mai il contrario.
+7. **`StoredTx` sta in `app/analysis/records.py`** (re-export in `app/models.py`): il gateway
+   importa da `analysis`, mai il contrario.
 
 ## Passi Della Phase 1 (Storico)
 
@@ -72,14 +72,16 @@ Numerazione del "Piano Incrementale" nel design.
 
 - `make review-labels` scrive `.tmp/label-review.csv` (proposte deterministiche, colonna
   `approva` vuota); `make review-labels-apply` mostra il piano, `CONFIRM=1` scrive. Scrive solo
-  righe approvate, con stesso `last_edited_time` e stesse categorie dell'anteprima
-  (`NotionGateway.update_categories`). Eccezioni locali in `[checks] review_exclude`.
+  righe approvate, e solo se al controllo la pagina ha ancora lo stesso `last_edited_time` e le
+  stesse categorie dell'anteprima (`NotionGateway.update_categories`): controllo e scrittura sono
+  due chiamate separate, non una scrittura atomica. Eccezioni locali in `[checks] review_exclude`.
 - Review Codex: 3 P1 + 2 P2 corretti dal worker; il ricontrollo segnala rischi residui accettati
   dall'utente (modifica manuale del CSV, modifiche concorrenti in Notion nello stesso minuto:
   Notion non ha scritture condizionali). Regola d'uso: anteprima, approvazione e applicazione
-  senza toccare Notion nel frattempo; la colonna `prima` permette di tornare indietro.
-- **Applicato il 2026-11-30**: 42 righe aggiornate su 44 proposte (escluse dall'utente le 2
-  "Poker Money to Siviglia" del 2023, probabile trasferimento), nessuna cambiata nel frattempo.
+  senza toccare Notion nel frattempo; la colonna `prima` serve al ripristino **manuale** (lo
+  script applica solo `Poker`/`Apparamento`).
+- **Applicato il 2026-11-30**: 42 righe aggiornate su 44 proposte (2 righe del 2023 escluse
+  dall'utente, probabile trasferimento; dettagli nel file locale), nessuna cambiata nel frattempo.
   Copia del CSV applicato, con le categorie precedenti, in
   `.tmp/label-review-applied-2026-11-30.csv` (locale).
 
@@ -92,8 +94,9 @@ trasferimento sulla stessa riga. `make check` verde (264 test).
 
 **Rietichettatura accantonamenti**: applicata il 2026-11-30, 94 righe mensili registrate come
 spese → `Outcome = Risparmio` (legacy), nessuna cambiata nel frattempo. Copia locale delle
-categorie precedenti in `.tmp/setaside-applied-2026-11-30.json`. Restano spese le 4 righe
-assicurazione da 74 € di marzo–giugno 2026 (unico segno del premio di luglio 2026). Prova del
+categorie precedenti in `.tmp/setaside-applied-2026-11-30.json`. Per scelta dell'utente 4 righe
+di primavera 2026 restano spese (unica traccia di un pagamento non registrato; dettagli nel file
+locale). Prova del
 ledger su novembre 2026 (sola lettura): trasferimenti in pari, nessuna anomalia.
 
 **Passo 5 – Regole**: fatto, in `main`.
@@ -107,7 +110,9 @@ DeepSeek di novembre corrette. **Riavviare il bot** per caricare `AI`.
 
 **Passo 6 – Report mensile**: fatto, in `main`. `app/analysis/report.py` (`MonthReport`
 strutturato, `to_dict`), `app/report_text.py` (testo italiano), `scripts/month_check.py` e
-`make month-check MONTH=YYYY-MM` (sola lettura, `--json`, uscita 2 se `UNKNOWN`). Report di novembre
+`make month-check MONTH=YYYY-MM` (sola lettura; il JSON con
+`PYTHONPATH=. .venv/bin/python scripts/month_check.py --month YYYY-MM --json`; uscita 2 se
+`UNKNOWN`). Report di novembre
 2026 confermato dall'utente. Review Codex (4 P1, 3 P2, 1 P3) corretta dal worker, ricontrollo: due
 P1 chiusi dall'orchestratore (relation troncata → errore; una sola lettura per mese e anno).
 Punti aperti minori: abbinamento dei trasferimenti tra mesi adiacenti con piu coppie uguali ai
@@ -142,7 +147,8 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
 
 **Passo 8 – Riga di stato dopo ogni salvataggio**: fatto, in `main`.
 
-- Dopo la conferma di una **spesa effettiva** salvata (non duplicati, trasferimenti, entrate,
+- Solo se almeno una regola e toccata, e se il calcolo e l'invio riescono: dopo la conferma di una
+  **spesa effettiva** salvata (non duplicati, trasferimenti, entrate,
   Poker, Apparamento, righe legacy) il bot manda un secondo messaggio di testo semplice con le sole
   regole mensili `spending_limit`/`count_limit` attive che contano la riga, es.
   `❌ Delivery: 3 / 2 — superato` (stessa riga del report: `report_text.rule_line`).
@@ -209,39 +215,53 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
   riscrive i mesi passati (limite noto, nel design), P3 chiavi JSON sempre presenti (schema
   stabile, voluto). Ricontrollo: nessun P1; 1 P2 (valori malformati del tipo giusto) e 1 P3 (test)
   chiusi dall'orchestratore senza terzo ricontrollo. `make check` verde (648 test).
-- Punti aperti: il ribasamento riscrive la classificazione dei mesi passati (le quote e i pagamenti
-  del ciclo chiuso spariscono dai report storici); la riga di stato non mostra il saldo della busta
+- Punti aperti: il ribasamento (o la disattivazione di una busta) riscrive la classificazione dei
+  mesi passati: le quote del ciclo chiuso spariscono e i suoi pagamenti tornano spese, cambiando
+  budget e risparmio storici, anche nel progressivo annuale; la riga di stato non mostra il saldo della busta
   dopo un pagamento collegato (si potrebbe aggiungere: servirebbe la finestra dalla data saldo);
   comando `/accantonamenti` e relation `Accantonamento` rinviati dal design; il JSON di
   `month_check` ha due chiavi in piu anche senza buste.
 - **Per l'utente**: dopo il merge **riavviare il bot** (report, `/budget` e riga di stato leggono
-  le buste); quando una busta arriva oltre la scadenza (oggi la prima e a gennaio) il report la
-  segna "da ribasare": aggiornare in Notion `Saldo iniziale`, `Data saldo iniziale` (a fine
+  le buste); dal mese **successivo** a quello di scadenza il report segna la busta "da
+  ribasare": aggiornare in Notion `Saldo iniziale`, `Data saldo iniziale` (a fine
   giornata, dopo i pagamenti) e la nuova `Scadenza`/`Importo previsto`.
 
 ## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
 
-Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra.
+Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra. Verificati sul codice dalla
+review Codex della documentazione del 2026-12-01.
 
 1. **Registrazione spese e `/annulla` aperti a chiunque scriva al bot** (preesistente): l'allowlist
    `TELEGRAM_ALLOWED_USER_IDS` protegge solo `/budget`, `/report` e la riga di stato. Proposta:
    estenderla a tutti gli handler. E il primo intervento consigliato.
-2. **Riga di stato lenta** (circa 11 s dopo la conferma: gateway nuovo e risoluzione delle
+2. **Report `OK` con dati incompleti in due casi**: (a) un id di categoria che il gateway non
+   risolve diventa solo anomalia `unresolved_relations` e la riga esce dai totali se era la sua
+   unica categoria; (b) la property `Budget` del DB `Outcome` mancante o di tipo diverso da
+   `number` vale come "nessun budget" (le regole di categoria spariscono). Errori del motore (es.
+   `page_id` duplicato) avvengono fuori dal `try` del servizio dei report. Sono `UNKNOWN` solo:
+   errori di lettura Notion, paginazione incompleta, relation troncate, buste illeggibili o
+   malformate, dati annuali mancanti per una regola annuale attiva.
+3. **Trasferimenti a due righe non atomici**: le due pagine si creano in sequenza e l'idempotenza
+   si aggiorna solo a piano completato; se la seconda scrittura fallisce la prima resta in Notion e
+   un nuovo tentativo puo duplicarla.
+4. **Riga di stato lenta** (circa 11 s dopo la conferma: gateway nuovo e risoluzione delle
    relation). Possibile cache per sessione di budget e titoli delle relation.
-3. **Riga di stato con due spese ravvicinate**: se Notion non mostra ancora nessuna delle due, la
+5. **Riga di stato con due spese ravvicinate**: se Notion non mostra ancora nessuna delle due, la
    seconda puo sottostimare il conteggio; una modifica manuale della pagina in Notion nei secondi
    del calcolo puo dare uno stato basato sui dati salvati.
-4. **Report, casi rari**: abbinamento greedy dei trasferimenti (piu categorie di trasferimento
+6. **Report, casi rari**: abbinamento greedy dei trasferimenti (piu categorie di trasferimento
    sulla stessa riga; piu coppie uguali ai bordi di mesi adiacenti); il ribasamento di una busta
-   riscrive la classificazione dei mesi passati (limite del design).
-5. **Minori**: un errore di validazione del TOML puo ripetere su stderr il valore respinto (solo
+   riscrive la classificazione dei mesi passati (i pagamenti del ciclo chiuso tornano spese).
+7. **Minori**: il report dice "Notion non raggiungibile" anche quando Notion ha risposto con una
+   busta malformata (l'errore che nomina la busta finisce solo nei log interni); un errore di validazione del TOML puo ripetere su stderr il valore respinto (solo
    terminale locale); il client HTTP del gateway dei report non viene chiuso esplicitamente;
    `undone_urls` cresce in memoria fino al riavvio; il JSON di `month_check` ha sempre le chiavi
    delle buste.
-6. **Rinviati dal design**: saldo della busta nella riga di stato dopo un pagamento collegato,
+8. **Rinviati dal design**: saldo della busta nella riga di stato dopo un pagamento collegato,
    comando `/accantonamenti`, relation `Accantonamento` compilata dall'LLM.
-7. **Dati**: interessi Trade Republic del 1° ottobre 2026 non registrati (buco accettato); le
-   2 righe "Poker Money to Siviglia" (2023) restano non etichettate per scelta dell'utente.
+9. **Dati**: una riga di interessi di ottobre 2026 non registrata (buco accettato: tocca il
+   risparmio di ottobre e il progressivo annuale da ottobre); 2 righe del 2023 restano non
+   etichettate per scelta dell'utente. Dettagli nel file locale.
 
 ## Prossimi Passi Possibili
 
@@ -267,11 +287,12 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 - Da dicembre non registrare piu gli accantonamenti mensili (condominio, bollo, tagliando,
   assicurazione): le quote maturano da sole e una riga con quelle parole verrebbe letta come
   pagamento dalla busta. Registrare solo i pagamenti veri.
-- Ribasare in Notion le buste che il report segna "da ribasare" (il Tagliando da gennaio 2027).
-- Push dei commit su GitHub (lo fa l'utente).
-
-Buco noto accettato: interessi Trade Republic del 1° ottobre 2026 non registrati (circa 11-12 €,
-toccano solo il risparmio di ottobre).
+  Una riga diventa pagamento di una busta solo se: busta attiva, riga con categoria, parola
+  chiave a parola intera nel `Name`, data strettamente successiva alla data saldo (rettifiche e
+  poker hanno precedenza).
+- Ribasare in Notion le buste che il report segna "da ribasare" (dal mese dopo la scadenza),
+  sapendo che il ribasamento cambia i report dei mesi passati (punto aperto 6).
+- Push dei commit successivi a quelli gia pushati (lo fa l'utente).
 
 ## Problemi Noti
 
@@ -298,6 +319,7 @@ rimborsi (riducono la categoria o restano entrate), hosting, storage per Phase 2
 - **Worktree degli agenti** (`.claude/worktrees/`): non hanno `.venv`; usare il Python della
   `.venv` del repo principale (dal worktree: `../../../.venv/bin/python -m pytest`, idem `mypy`,
   `ruff`, `black`).
-- Il bot carica la tassonomia all'avvio: nuove categorie Notion richiedono un riavvio.
+- Il bot carica la tassonomia all'avvio: nuove categorie Notion richiedono un riavvio per il
+  salvataggio delle spese (i report aprono un gateway nuovo e le vedono subito).
 - `StoredTx`, campi mancanti: `amount`/`date`/`url` `None`, `name` stringa vuota, relation tuple
   vuote, `unresolved_relations` dict vuoto.

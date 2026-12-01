@@ -37,7 +37,10 @@ scrive DeepSeek; Codex controlla solo dove un errore costa caro.
   (divieto tecnico nella definizione dell'agente). Se un test gli sembra sbagliato lo segnala.
 - Codice di Claude: per i fix piccoli i test li scrive Claude stesso (scelta dell'utente del
   2026-11-30, per costo); per i blocchi a rischio la review Codex fa da controllo indipendente.
-- Dopo il worker: `git diff --name-only <commit dei test>..` non deve contenere file di test.
+- Dopo il worker: `git diff --name-only <HEAD prima del worker> -- tests` (con il worker non
+  ancora committato: `git diff --name-only -- tests` e `git status --short -- tests`) deve essere
+  vuoto. Se l'orchestratore corregge i propri test, lo fa in un commit separato, cosi la
+  provenienza resta chiara.
 
 ## Ciclo Di Un Blocco
 
