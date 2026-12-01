@@ -1,5 +1,6 @@
 """Passo 7: lettura da Notion + report del mese condivisa da script e bot (dati inventati)."""
 
+import dataclasses
 import datetime as dt
 import importlib
 from decimal import Decimal
@@ -7,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from app.analysis.envelopes import Envelope
 from app.analysis.ledger import LedgerConfig
 from app.analysis.records import StoredTx
 from app.analysis.report import MonthReport, build_month_report
@@ -101,12 +103,20 @@ class FakeGateway:
         undated: list[StoredTx],
         budgets: dict[str, Decimal] | None = None,
         fail_on: str | None = None,
+        envelopes: list[Envelope] | None = None,
     ) -> None:
         self.rows = rows
         self.undated = undated
         self.budgets = dict(BUDGETS) if budgets is None else budgets
         self.fail_on = fail_on
+        self.envelopes = envelopes or []
         self.calls: list[tuple[Any, ...]] = []
+
+    def read_envelopes(self, database_id: str) -> list[Envelope]:
+        self.calls.append(("envelopes", database_id))
+        if self.fail_on == "envelopes":
+            raise RuntimeError("token-segreto nel messaggio")
+        return list(self.envelopes)
 
     def read_category_budgets(self) -> dict[str, Decimal]:
         self.calls.append(("budgets",))
@@ -300,3 +310,95 @@ def test_month_check_prints_only_the_error_type(
     assert code == 2
     assert "Notion non raggiungibile: RuntimeError" in captured.err
     assert "token-segreto" not in captured.err + captured.out
+
+
+# ---------- buste virtuali (passo 9) ----------
+
+ENV_DB = "0123456789abcdef0123456789abcdef"
+CFG_ENV = dataclasses.replace(CFG, envelopes_database_id=ENV_DB)
+CALDAIA = Envelope(
+    page_id="env-caldaia",
+    name="Revisione caldaia",
+    kind="accantonamento",
+    initial_balance=Decimal("40"),
+    initial_date=dt.date(2025, 11, 30),
+    target_amount=Decimal("240"),
+    due_date=dt.date(2026, 4, 30),
+    keywords=("caldaia",),
+)
+ENV_ROWS = [
+    *ROWS,
+    tx("c0", "500", dt.date(2025, 11, 30), "caldaia vecchia", outcome=("Casa",)),
+    tx("c1", "25", dt.date(2025, 12, 20), "acconto caldaia", outcome=("Casa",)),
+    tx("c2", "15", dt.date(2026, 3, 4), "caldaia tecnico", outcome=("Casa",)),
+]
+
+
+def test_envelopes_are_read_once_and_the_single_query_starts_after_the_rebase() -> None:
+    gateway = FakeGateway(ENV_ROWS, UNDATED, envelopes=[CALDAIA])
+
+    load_month_report(lambda: gateway, CFG_ENV, year=2026, month=3, today=dt.date(2026, 3, 20))
+
+    assert gateway.calls == [
+        ("budgets",),
+        ("envelopes", ENV_DB),
+        ("query", dt.date(2025, 12, 1), dt.date(2026, 4, 1), False),
+        ("query", dt.date(1900, 1, 1), dt.date(1900, 1, 1), True),
+    ]
+
+
+def test_envelope_balance_uses_rows_from_before_the_year() -> None:
+    gateway = FakeGateway(ENV_ROWS, UNDATED, envelopes=[CALDAIA])
+
+    report = load_month_report(
+        lambda: gateway, CFG_ENV, year=2026, month=3, today=dt.date(2026, 3, 20)
+    )
+
+    assert report.status == "OK"
+    (caldaia,) = report.envelopes
+    # quota (240 - 40) / 5 mesi = 40; dicembre-marzo = 4 quote; pagamenti 25 + 15
+    assert caldaia.quota == Decimal("40.00")
+    assert caldaia.balance == Decimal("40") + Decimal("160") - Decimal("40")
+    assert report.envelope_quotas == Decimal("40.00")
+    # il pagamento di marzo non e una spesa effettiva (350 affitto + 2 caffe)
+    assert report.effective_expense == Decimal("352.00")
+    year = {r.rule_id: r for r in report.rules}["savings:year"]
+    # anno 2026: entrate 2200, spese 300 + 99 + 352, quote gennaio-marzo 120
+    assert year.value == Decimal("2200") - Decimal("751") - Decimal("120")
+
+
+def test_a_recent_rebase_does_not_widen_the_query() -> None:
+    recent = dataclasses.replace(CALDAIA, initial_date=dt.date(2026, 2, 27))
+    gateway = FakeGateway(ENV_ROWS, UNDATED, envelopes=[recent])
+
+    load_month_report(lambda: gateway, CFG_ENV, year=2026, month=3, today=dt.date(2026, 3, 20))
+
+    assert ("query", dt.date(2026, 1, 1), dt.date(2026, 4, 1), False) in gateway.calls
+
+
+def test_envelope_read_error_gives_unknown() -> None:
+    gateway = FakeGateway(ENV_ROWS, UNDATED, envelopes=[CALDAIA], fail_on="envelopes")
+    errors: list[Exception] = []
+
+    report = load_month_report(
+        lambda: gateway,
+        CFG_ENV,
+        year=2026,
+        month=3,
+        today=dt.date(2026, 3, 20),
+        on_error=errors.append,
+    )
+
+    assert report.status == "UNKNOWN"
+    assert report.envelopes == ()
+    assert all(r.state == "UNKNOWN" for r in report.rules)
+    assert len(errors) == 1
+
+
+def test_without_envelope_config_the_envelope_db_is_never_read() -> None:
+    gateway = FakeGateway(ENV_ROWS, UNDATED, envelopes=[CALDAIA])
+
+    report = load_month_report(lambda: gateway, CFG, year=2026, month=3, today=dt.date(2026, 3, 20))
+
+    assert not [call for call in gateway.calls if call[0] == "envelopes"]
+    assert report.envelopes == ()

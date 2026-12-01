@@ -226,3 +226,50 @@ def test_absurd_limits_are_rejected(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="limit"):
         load_finance_rules(_write(tmp_path, text))
+
+
+# ---------- buste virtuali (passo 9) ----------
+
+ENV_ID = "0123456789abcdef0123456789abcdef"
+ENV_ID_DASHED = "01234567-89ab-cdef-0123-456789abcdef"
+
+
+def test_envelopes_are_disabled_without_the_section(tmp_path: Path) -> None:
+    rules = load_finance_rules(_write(tmp_path, CLASSIFICATION))
+
+    assert rules.envelopes_database_id is None
+
+
+@pytest.mark.parametrize("db_id", [ENV_ID, ENV_ID_DASHED, ENV_ID.upper()])
+def test_envelopes_database_id_is_read(tmp_path: Path, db_id: str) -> None:
+    text = CLASSIFICATION + f'[envelopes]\ndatabase_id = "{db_id}"\n'
+
+    rules = load_finance_rules(_write(tmp_path, text))
+
+    assert rules.envelopes_database_id == db_id
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "[envelopes]\n",
+        '[envelopes]\ndatabase_id = ""\n',
+        '[envelopes]\ndatabase_id = "non-un-id"\n',
+        f'[envelopes]\ndatabase_id = "{ENV_ID}0"\n',
+        "[envelopes]\ndatabase_id = 123\n",
+        f'[envelopes]\ndatabase_id = "{ENV_ID}"\ndatabse = "x"\n',
+        f'envelopes = "{ENV_ID}"\n',
+    ],
+)
+def test_invalid_envelopes_config_is_rejected(tmp_path: Path, snippet: str) -> None:
+    with pytest.raises(ValueError, match="envelopes"):
+        load_finance_rules(_write(tmp_path, snippet + CLASSIFICATION))
+
+
+def test_committed_example_documents_envelopes_with_a_placeholder() -> None:
+    rules = load_finance_rules(EXAMPLE)
+    text = EXAMPLE.read_text(encoding="utf-8")
+
+    assert rules.envelopes_database_id is None
+    assert "[envelopes]" in text
+    assert "database_id" in text

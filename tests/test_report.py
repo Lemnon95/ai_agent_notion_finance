@@ -4,6 +4,7 @@ import datetime as dt
 import json
 from decimal import Decimal
 
+from app.analysis.envelopes import Envelope
 from app.analysis.ledger import LedgerConfig
 from app.analysis.records import StoredTx
 from app.analysis.report import MonthReport, build_month_report
@@ -95,6 +96,24 @@ RULES = (
 EXCLUSIONS = (BudgetExclusion(category="Subscriptions", tags_any=frozenset({"piano_telefono"})),)
 
 
+def _manual_envelope(
+    quota: str,
+    initial_date: dt.date,
+    name: str = "Spese comuni",
+    keywords: tuple[str, ...] = ("spese comuni",),
+    initial_balance: str = "0",
+) -> Envelope:
+    return Envelope(
+        page_id=f"env-{name}",
+        name=name,
+        kind="accantonamento",
+        initial_balance=Decimal(initial_balance),
+        initial_date=initial_date,
+        manual_quota=Decimal(quota),
+        keywords=keywords,
+    )
+
+
 def report(
     rows: list[StoredTx] | None = None,
     ytd: list[StoredTx] | None = None,
@@ -131,7 +150,8 @@ def test_period_and_status() -> None:
 
 
 def test_effective_totals_and_free_savings() -> None:
-    r = report(sinking_quotas=Decimal("100"))
+    # Una busta a quota manuale ribasata a febbraio matura 100 di quota a marzo.
+    r = report(envelopes=[_manual_envelope("100", dt.date(2026, 2, 10))], envelope_rows=[])
 
     assert r.effective_income == Decimal("2020.00")
     assert r.effective_expense == Decimal("1005.00")
@@ -310,3 +330,149 @@ def test_already_labelled_poker_with_xor_violation_is_not_probable_poker() -> No
     r = report(rows=[row], ytd=[row])
 
     assert r.anomalies[0].codes == ("xor_violation",)
+
+
+# ---------- buste virtuali (passo 9) ----------
+
+CALDAIA = Envelope(
+    page_id="env-caldaia",
+    name="Revisione caldaia",
+    kind="accantonamento",
+    initial_balance=Decimal("50"),
+    initial_date=dt.date(2026, 1, 31),
+    target_amount=Decimal("250"),
+    due_date=dt.date(2026, 5, 31),
+    keywords=("caldaia",),
+)
+GIOCO = Envelope(
+    page_id="env-gioco",
+    name="Gioco Online",
+    kind="bankroll",
+    initial_balance=Decimal("100"),
+    initial_date=dt.date(2026, 1, 31),
+)
+
+
+def _envelope_case() -> tuple[list[StoredTx], list[StoredTx]]:
+    """Marzo con un pagamento della busta e, prima, un acconto di febbraio."""
+    acconto = tx("20", "acconto caldaia", outcome=("Needs", "Casa"), date=dt.date(2026, 2, 15))
+    vecchia = tx("999", "caldaia vecchia", outcome=("Casa",), date=dt.date(2026, 1, 31))
+    pagamento = tx("60", "caldaia tecnico", outcome=("Needs", "Casa"), date=dt.date(2026, 3, 12))
+    march = [*_march(), pagamento]
+    return march, [vecchia, acconto, *march]
+
+
+def test_rows_linked_to_an_envelope_are_sinking_and_out_of_budgets_and_expenses() -> None:
+    march, history = _envelope_case()
+
+    r = report(rows=march, ytd=history, envelopes=[CALDAIA, GIOCO], envelope_rows=history)
+    results = {res.rule_id: res for res in r.rules}
+
+    assert r.status == "OK"
+    assert r.effective_expense == Decimal("1005.00")  # il pagamento non e una spesa effettiva
+    assert r.totals is not None
+    assert r.totals.out_by_type["sinking"] == Decimal("60.00")
+    assert r.totals.gross_out == Decimal("1430.00")
+    assert results["budget:Casa"].value == Decimal("600.00")
+    assert ("Casa", Decimal("600.00")) in r.expense_by_category
+
+
+def test_free_savings_subtract_the_quotas_of_the_month_and_of_the_year() -> None:
+    march, history = _envelope_case()
+
+    r = report(rows=march, ytd=history, envelopes=[CALDAIA, GIOCO], envelope_rows=history)
+    results = {res.rule_id: res for res in r.rules}
+
+    # quota (250 - 50) / 4 mesi = 50; bankroll senza quote
+    assert r.envelope_quotas == Decimal("50.00")
+    assert r.free_savings == Decimal("2020.00") - Decimal("1005.00") - Decimal("50.00")
+    assert results["savings:month"].value == Decimal("965.00")
+    # anno: la riga del 31/01 (giorno del ribasamento) resta una spesa, l'acconto di febbraio e
+    # della busta; poi si tolgono le quote di febbraio e marzo
+    assert results["savings:year"].value == Decimal("2020.00") - Decimal("2004.00") - Decimal(
+        "100.00"
+    )
+
+
+def test_report_exposes_every_envelope_with_quota_payments_balance_and_flags() -> None:
+    march, history = _envelope_case()
+
+    r = report(rows=march, ytd=history, envelopes=[CALDAIA, GIOCO], envelope_rows=history)
+    by_name = {e.name: e for e in r.envelopes}
+
+    assert [e.name for e in r.envelopes] == ["Gioco Online", "Revisione caldaia"]
+    caldaia = by_name["Revisione caldaia"]
+    assert caldaia.quota == Decimal("50.00")
+    assert caldaia.month_quota == Decimal("50.00")
+    assert caldaia.month_out == Decimal("60.00")
+    assert caldaia.paid_out == Decimal("80.00")
+    # 50 + 2 quote - 20 - 60
+    assert caldaia.balance == Decimal("70.00")
+    gioco = by_name["Gioco Online"]
+    # poker di marzo: 50 in uscita, 80 in entrata
+    assert gioco.balance == Decimal("130.00")
+    assert (gioco.month_out, gioco.month_in) == (Decimal("50.00"), Decimal("80.00"))
+
+
+def test_envelopes_are_serialized_in_to_dict() -> None:
+    march, history = _envelope_case()
+
+    data = report(
+        rows=march, ytd=history, envelopes=[CALDAIA, GIOCO], envelope_rows=history
+    ).to_dict()
+    json.dumps(data)
+
+    assert data["envelope_quotas"] == "50.00"
+    caldaia = data["envelopes"][1]
+    assert caldaia["name"] == "Revisione caldaia"
+    assert caldaia["kind"] == "accantonamento"
+    assert caldaia["quota"] == "50.00"
+    assert caldaia["balance"] == "70.00"
+    assert caldaia["initial_date"] == "2026-01-31"
+    assert caldaia["due_date"] == "2026-05-31"
+    assert caldaia["flags"] == []
+    assert data["envelopes"][0]["quota"] is None
+
+
+def test_report_without_envelopes_has_zero_quotas_and_no_envelopes() -> None:
+    r = report()
+
+    assert r.envelopes == ()
+    assert r.envelope_quotas == Decimal("0.00")
+    assert r.to_dict()["envelopes"] == []
+
+
+def test_envelopes_without_their_rows_give_an_unknown_report() -> None:
+    r = report(envelopes=[CALDAIA])
+
+    assert r.status == "UNKNOWN"
+    assert r.envelopes == ()
+    assert r.free_savings is None
+
+
+def test_row_linked_to_two_envelopes_is_flagged_as_ambiguous() -> None:
+    tassa = _manual_envelope("10", dt.date(2026, 1, 31), name="Tassa", keywords=("tassa",))
+    rifiuti = _manual_envelope(
+        "10", dt.date(2026, 1, 31), name="Rifiuti", keywords=("tassa rifiuti",)
+    )
+    row = tx("40", "tassa rifiuti", outcome=("Needs", "Casa"), date=dt.date(2026, 3, 5))
+
+    r = report(rows=[row], ytd=[row], envelopes=[tassa, rifiuti], envelope_rows=[row])
+    by_name = {e.name: e for e in r.envelopes}
+
+    assert r.anomalies[0].codes == ("ambiguous_envelope",)
+    assert by_name["Rifiuti"].paid_out == Decimal("40.00")  # primo per nome
+    assert by_name["Tassa"].paid_out == Decimal("0.00")
+
+
+def test_rows_on_or_before_the_rebase_date_keep_their_type() -> None:
+    # Il mese della data saldo non cambia: niente quote, niente righe collegate.
+    vecchia = tx("30", "caldaia", outcome=("Casa",), date=dt.date(2026, 1, 31))
+    plain = report(rows=[vecchia], ytd=[vecchia], month=1)
+    with_env = report(
+        rows=[vecchia], ytd=[vecchia], month=1, envelopes=[CALDAIA], envelope_rows=[vecchia]
+    )
+
+    assert with_env.totals == plain.totals
+    assert with_env.free_savings == plain.free_savings
+    assert with_env.envelopes[0].balance == Decimal("50.00")

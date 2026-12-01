@@ -816,3 +816,179 @@ def test_truncated_relation_makes_the_read_fail(monkeypatch: MonkeyPatch) -> Non
 
     with pytest.raises(RuntimeError, match="troncata"):
         gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+
+# ---------- buste virtuali (passo 9) ----------
+
+ENV_DB = "db-env"
+
+
+def _env_page(
+    page_id: str,
+    title: str,
+    *,
+    tipo: str | None = "accantonamento",
+    saldo: Any = 50,
+    data_saldo: str | None = "2026-11-30",
+    previsto: Any = 200.5,
+    scadenza: str | None = "2027-03-31",
+    periodicita: Any = 12,
+    quota_manuale: Any = None,
+    parole: str = "caldaia, revisione caldaia ,, ",
+    attivo: Any = True,
+) -> dict[str, Any]:
+    page = _page(page_id, title)
+    props = page["properties"]
+    props["Tipo"] = {"type": "select", "select": None if tipo is None else {"name": tipo}}
+    props["Saldo iniziale"] = {"type": "number", "number": saldo}
+    props["Data saldo iniziale"] = {
+        "type": "date",
+        "date": None if data_saldo is None else {"start": data_saldo},
+    }
+    props["Importo previsto"] = {"type": "number", "number": previsto}
+    props["Scadenza"] = {"type": "date", "date": None if scadenza is None else {"start": scadenza}}
+    props["Periodicita (mesi)"] = {"type": "number", "number": periodicita}
+    props["Quota manuale"] = {"type": "number", "number": quota_manuale}
+    # La formula esiste in Notion ma il motore non la legge mai.
+    props["Quota mensile"] = {"type": "formula", "formula": {"type": "number", "number": 999}}
+    props["Parole chiave"] = {
+        "type": "rich_text",
+        "rich_text": [{"plain_text": parole[:5]}, {"plain_text": parole[5:]}] if parole else [],
+    }
+    props["Attivo"] = {"type": "checkbox", "checkbox": attivo}
+    return page
+
+
+def _env_gateway(
+    monkeypatch: MonkeyPatch, pages: list[dict[str, Any]]
+) -> tuple[NotionGateway, FakeClient]:
+    gateway, client = _gateway(
+        monkeypatch,
+        pages={
+            "db-acc": [_page("acc-hype", "Hype")],
+            "db-out": [],
+            "db-inc": [],
+            ENV_DB: pages,
+        },
+    )
+    return gateway, client
+
+
+def test_read_envelopes_parses_active_envelopes_and_paginates(monkeypatch: MonkeyPatch) -> None:
+    pages = [
+        _env_page("e1", "Revisione caldaia"),
+        _env_page(
+            "e2",
+            "Spese comuni",
+            previsto=None,
+            scadenza=None,
+            periodicita=None,
+            quota_manuale=15.5,
+            parole="spese comuni",
+        ),
+        _env_page("e3", "Vecchia busta", attivo=False, saldo=None, tipo="boh"),
+        _env_page(
+            "e4",
+            "Gioco Online",
+            tipo="bankroll",
+            saldo=100,
+            previsto=None,
+            scadenza=None,
+            periodicita=None,
+            parole="",
+        ),
+    ]
+    gateway, client = _env_gateway(monkeypatch, pages)
+
+    envelopes = {e.name: e for e in gateway.read_envelopes(ENV_DB)}
+
+    assert set(envelopes) == {"Revisione caldaia", "Spese comuni", "Gioco Online"}
+    caldaia = envelopes["Revisione caldaia"]
+    assert caldaia.page_id == "e1"
+    assert caldaia.kind == "accantonamento"
+    assert caldaia.initial_balance == Decimal("50")
+    assert caldaia.initial_date == dt.date(2026, 11, 30)
+    assert caldaia.target_amount == Decimal("200.5")
+    assert caldaia.due_date == dt.date(2027, 3, 31)
+    assert caldaia.period_months == 12
+    assert caldaia.manual_quota is None
+    assert caldaia.keywords == ("caldaia", "revisione caldaia")
+    assert envelopes["Spese comuni"].manual_quota == Decimal("15.5")
+    assert envelopes["Gioco Online"].kind == "bankroll"
+    assert envelopes["Gioco Online"].keywords == ()
+    assert all(isinstance(e.initial_balance, Decimal) for e in envelopes.values())
+    # paginazione a blocchi di 2, sempre sul DB indicato, nessuna scrittura
+    env_queries = [q for q in client.databases.queries if q["database_id"] == ENV_DB]
+    assert len(env_queries) == 2
+    assert client.pages.created == [] and client.pages.updates == []
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"saldo": None}, "Saldo iniziale"),
+        ({"saldo": True}, "Saldo iniziale"),
+        ({"saldo": float("nan")}, "Saldo iniziale"),
+        ({"data_saldo": None}, "Data saldo iniziale"),
+        ({"tipo": None}, "Tipo"),
+        ({"tipo": "salvadanaio"}, "Tipo"),
+        ({"periodicita": 1.5}, "Periodicita"),
+        ({"previsto": float("inf")}, "Importo previsto"),
+        ({"scadenza": None}, "Quota manuale"),  # nessuna scadenza ne quota manuale
+        ({"quota_manuale": 10}, "Quota manuale"),  # entrambe
+    ],
+)
+def test_read_envelopes_rejects_malformed_rows_naming_the_envelope(
+    monkeypatch: MonkeyPatch, kwargs: dict[str, Any], message: str
+) -> None:
+    gateway, _ = _env_gateway(monkeypatch, [_env_page("e1", "Busta Strana", **kwargs)])
+
+    with pytest.raises(ValueError, match=message) as exc:
+        gateway.read_envelopes(ENV_DB)
+    assert "Busta Strana" in str(exc.value)
+
+
+def test_read_envelopes_rejects_an_active_row_without_name(monkeypatch: MonkeyPatch) -> None:
+    gateway, _ = _env_gateway(monkeypatch, [_env_page("e1", "   ")])
+
+    with pytest.raises(ValueError, match="senza nome"):
+        gateway.read_envelopes(ENV_DB)
+
+
+def test_read_envelopes_rejects_missing_properties(monkeypatch: MonkeyPatch) -> None:
+    page = _env_page("e1", "Revisione caldaia")
+    del page["properties"]["Saldo iniziale"]
+    gateway, _ = _env_gateway(monkeypatch, [page])
+
+    with pytest.raises(ValueError, match="Saldo iniziale"):
+        gateway.read_envelopes(ENV_DB)
+
+
+def test_read_envelopes_rejects_rows_without_the_active_checkbox(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    page = _env_page("e1", "Revisione caldaia")
+    del page["properties"]["Attivo"]
+    gateway, _ = _env_gateway(monkeypatch, [page])
+
+    with pytest.raises(ValueError, match="Attivo"):
+        gateway.read_envelopes(ENV_DB)
+
+
+def test_read_envelopes_validates_the_whole_set(monkeypatch: MonkeyPatch) -> None:
+    bankroll = dict(tipo="bankroll", previsto=None, scadenza=None, periodicita=None, parole="")
+    gateway, _ = _env_gateway(
+        monkeypatch,
+        [_env_page("b1", "Gioco Uno", **bankroll), _env_page("b2", "Gioco Due", **bankroll)],
+    )
+
+    with pytest.raises(ValueError, match="bankroll"):
+        gateway.read_envelopes(ENV_DB)
+
+
+def test_read_envelopes_refuses_incomplete_pagination(monkeypatch: MonkeyPatch) -> None:
+    gateway, client = _env_gateway(monkeypatch, [_env_page("e1", "Revisione caldaia")])
+    client.databases = BrokenCursorDatabases(client.databases.props, client.databases.pages, [])
+
+    with pytest.raises(RuntimeError, match="paginazione"):
+        gateway.read_envelopes(ENV_DB)

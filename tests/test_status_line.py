@@ -1,6 +1,7 @@
 """Passo 8: regole toccate, riga di stato e handler dopo il salvataggio (dati inventati)."""
 
 import asyncio
+import dataclasses
 import datetime as dt
 import logging
 import threading
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 import app.telegram_bot as bot
+from app.analysis.envelopes import Envelope, sinking_matcher
 from app.analysis.ledger import LedgerConfig
 from app.analysis.records import StoredTx
 from app.analysis.rules import BudgetExclusion, Rule, RuleFilter, category_budget_rules
@@ -283,11 +285,23 @@ def test_status_text_is_none_without_results() -> None:
 
 
 class FakeGateway:
-    def __init__(self, rows: list[StoredTx], fail_on: str | None = None) -> None:
+    def __init__(
+        self,
+        rows: list[StoredTx],
+        fail_on: str | None = None,
+        envelopes: list[Envelope] | None = None,
+    ) -> None:
         self.rows = rows
         self.fail_on = fail_on
+        self.envelopes = envelopes or []
         self.calls: list[tuple[Any, ...]] = []
         self.threads: list[int] = []
+
+    def read_envelopes(self, database_id: str) -> list[Envelope]:
+        self.calls.append(("envelopes", database_id))
+        if self.fail_on == "envelopes":
+            raise ConnectionError("https://api.notion.com token=segreto-123")
+        return list(self.envelopes)
 
     def read_category_budgets(self) -> dict[str, Decimal]:
         self.calls.append(("budgets",))
@@ -798,3 +812,92 @@ def test_no_status_while_an_undo_is_still_waiting_for_notion() -> None:
     texts = run.texts()
     assert EXPECTED not in texts
     assert texts[-1].startswith("↩️")
+
+
+# --- buste virtuali (passo 9) ---------------------------------------------------------------
+
+ENV_DB = "0123456789abcdef0123456789abcdef"
+CFG_ENV = dataclasses.replace(CFG, envelopes_database_id=ENV_DB)
+RIFIUTI = Envelope(
+    page_id="env-rifiuti",
+    name="Tassa rifiuti",
+    kind="accantonamento",
+    initial_balance=Decimal("0"),
+    initial_date=dt.date(2026, 10, 31),
+    manual_quota=Decimal("20"),
+    keywords=("tassa rifiuti",),
+)
+# Un pagamento della busta nella stessa categoria della spesa: per il report non e una spesa.
+SINKING_ROW = row("s1", "50", dt.date(2026, 11, 8), "tassa rifiuti glovo", "Eating Out")
+
+
+def test_pure_status_ignores_rows_linked_to_an_envelope() -> None:
+    saved = row(SAVED_ID, "22", NOV, "Glovo", "Eating Out")
+
+    results = status_results(
+        saved,
+        [*OTHER_ROWS, SINKING_ROW],
+        RULES,
+        ledger_config=LEDGER,
+        tags=TAGS,
+        exclusions=EXCLUSIONS,
+        is_sinking=sinking_matcher([RIFIUTI]),
+    )
+
+    assert {r.rule_id: (r.state, r.value) for r in results} == {
+        "budget:Eating Out": ("WARNING", Decimal("87.00")),
+        "delivery": ("VIOLATED", Decimal("3")),
+    }
+
+
+def test_pure_touched_rules_skip_a_payment_linked_to_an_envelope() -> None:
+    saved = row(SAVED_ID, "22", NOV, "tassa rifiuti", "Eating Out")
+
+    touched = touched_rules(
+        saved,
+        RULES,
+        ledger_config=LEDGER,
+        tags=TAGS,
+        exclusions=EXCLUSIONS,
+        is_sinking=sinking_matcher([RIFIUTI]),
+    )
+
+    assert touched == ()
+
+
+def test_service_with_envelopes_matches_the_report_for_normal_expenses() -> None:
+    gateway = FakeGateway([*OTHER_ROWS, SINKING_ROW], envelopes=[RIFIUTI])
+
+    text = load_status_text(Factory(gateway), lambda: CFG_ENV, GLOVO, SAVED_URL)
+
+    assert text == EXPECTED_GLOVO
+    assert gateway.calls[0] == ("envelopes", ENV_DB)
+    assert len([call for call in gateway.calls if call[0] == "envelopes"]) == 1
+
+
+def test_service_gives_no_status_for_a_payment_linked_to_an_envelope() -> None:
+    gateway = FakeGateway(OTHER_ROWS, envelopes=[RIFIUTI])
+    payment = notion_tx("tassa rifiuti", "60", outcome=["Eating Out"])
+
+    assert load_status_text(Factory(gateway), lambda: CFG_ENV, payment, SAVED_URL) is None
+    assert gateway.calls == [("envelopes", ENV_DB)]
+
+
+def test_service_envelope_errors_give_no_status() -> None:
+    errors: list[Exception] = []
+    gateway = FakeGateway(OTHER_ROWS, fail_on="envelopes", envelopes=[RIFIUTI])
+
+    text = load_status_text(
+        Factory(gateway), lambda: CFG_ENV, GLOVO, SAVED_URL, on_error=errors.append
+    )
+
+    assert text is None
+    assert len(errors) == 1
+
+
+def test_service_without_envelope_config_never_reads_envelopes() -> None:
+    gateway = FakeGateway(OTHER_ROWS, envelopes=[RIFIUTI])
+
+    load_status_text(Factory(gateway), lambda: CFG, GLOVO, SAVED_URL)
+
+    assert not [call for call in gateway.calls if call[0] == "envelopes"]

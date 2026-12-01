@@ -12,6 +12,7 @@ import pytest
 from telegram.ext import CommandHandler
 
 import app.telegram_bot as bot
+from app.analysis.envelopes import Envelope
 from app.analysis.ledger import LedgerConfig
 from app.analysis.records import StoredTx
 from app.analysis.rules import Rule, RuleFilter
@@ -75,6 +76,10 @@ class FakeGateway:
         self.fail = fail
         self.calls: list[tuple[Any, ...]] = []
         self.threads: list[int] = []
+
+    def read_envelopes(self, database_id: str) -> list[Envelope]:
+        self.calls.append(("envelopes", database_id))
+        return []
 
     def read_category_budgets(self) -> dict[str, Decimal]:
         self.threads.append(threading.get_ident())
