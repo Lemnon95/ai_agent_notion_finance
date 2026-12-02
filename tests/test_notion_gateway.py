@@ -304,9 +304,10 @@ def test_query_transactions_paginates_and_sends_inclusive_date_filter(
     assert len(dbs.tx_queries) == 3  # 2 + 2 + 1
     assert "start_cursor" not in dbs.tx_queries[0]
     assert [q.get("start_cursor") for q in dbs.tx_queries[1:]] == ["2", "4"]
+    # Dal giorno prima (blocco report-edge-cases): confine UTC di Notion per le date con orario.
     assert dbs.tx_queries[0]["filter"] == {
         "and": [
-            {"property": "Date", "date": {"on_or_after": "2026-11-01"}},
+            {"property": "Date", "date": {"on_or_after": "2026-10-31"}},
             {"property": "Date", "date": {"on_or_before": "2026-11-30"}},
         ]
     }
