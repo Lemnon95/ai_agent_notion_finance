@@ -5,7 +5,9 @@ che registrano ogni chiamata (un utente non ammesso non deve mai raggiungerli).
 """
 
 import asyncio
+import datetime as dt
 import logging
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -15,6 +17,7 @@ from telegram.ext import TypeHandler
 import app.telegram_bot as bot
 from app.analysis.ledger import LedgerConfig
 from app.finance_rules import FinanceRules
+from app.models import NotionTx
 from app.settings import settings
 
 # Gli handler con block=False creano task fuori da un'Application avviata: li aspetta il test.
@@ -545,3 +548,83 @@ def test_slow_refusals_do_not_hold_the_owner_updates(closed_to_strangers: Harnes
         assert len(slow.sent) == limit + 1
 
     asyncio.run(run())
+
+
+# --- messaggi modificati (blocco transfer-atomic) ------------------------------------------
+
+
+def _edited(text: str, user_id: int = OWNER_ID, chat_type: str = "private") -> dict[str, Any]:
+    return {"edited_message": {**_message(text, user_id, chat_type), "edit_date": 10}}
+
+
+def test_owner_edited_message_saves_nothing_and_explains(closed_to_strangers: Harness) -> None:
+    fake_bot = closed_to_strangers.process(_edited("caffe 3 euro con Conto Prova"))
+
+    assert closed_to_strangers.service.calls == []
+    assert closed_to_strangers.gateways_opened == 0
+    assert [sent["text"] for sent in fake_bot.sent] == [bot.EDITED_MESSAGE_TEXT]
+    assert fake_bot.sent[0]["chat_id"] == PRIVATE_CHAT_ID
+    # La risposta cita il messaggio modificato.
+    assert fake_bot.sent[0]["reply_parameters"].message_id == 5
+    assert (
+        "Ho visto la modifica, ma non cambio le spese già salvate. Per correggere usa /annulla e "
+        "riscrivi la spesa." in bot.EDITED_MESSAGE_TEXT
+    )
+
+
+@pytest.mark.parametrize(
+    "text", ["/start", "/annulla", "/budget", "/report 2026-02", "/report boh", "/sconosciuto"]
+)
+def test_owner_edited_command_is_ignored_silently(closed_to_strangers: Harness, text: str) -> None:
+    fake_bot = closed_to_strangers.process(_edited(text))
+
+    assert closed_to_strangers.service.calls == []
+    assert closed_to_strangers.gateways_opened == 0
+    assert fake_bot.sent == []
+
+
+def test_owner_edited_message_in_a_group_stays_silent(closed_to_strangers: Harness) -> None:
+    fake_bot = closed_to_strangers.process(_edited("caffe 3 euro", chat_type="group"))
+
+    assert closed_to_strangers.untouched()
+    assert fake_bot.sent == []
+
+
+def test_owner_new_message_still_reaches_the_service(closed_to_strangers: Harness) -> None:
+    closed_to_strangers.process({"message": _message("caffe 2 euro", OWNER_ID)})
+
+    assert closed_to_strangers.service.calls == [("process_text", "caffe 2 euro", PRIVATE_CHAT_ID)]
+
+
+# --- trasferimento incompleto: messaggio all'utente ----------------------------------------
+
+
+class IncompleteTransferService(SpyService):
+    async def process_text(self, text: str, chat_id: int | None = None) -> Any:
+        from app.finance_service import SavedTransaction, TransferIncompleteError
+
+        self.calls.append(("process_text", text, chat_id))
+        tx = NotionTx(
+            description="prelievo di prova",
+            amount=Decimal("40"),
+            date=dt.date(2026, 11, 10),
+            account="Conto Prova",
+            outcome_categories=["Prelievo"],
+        )
+        url = "https://www.notion.so/Prelievo_di_prova-0123456789abcdef0123456789abcdef"
+        raise TransferIncompleteError([SavedTransaction(tx=tx, url=url, kind="outcome")])
+
+
+def test_incomplete_transfer_reply_is_plain_text_with_the_link(
+    closed_to_strangers: Harness,
+) -> None:
+    closed_to_strangers.app.bot_data["finance_service"] = IncompleteTransferService()
+
+    fake_bot = closed_to_strangers.process({"message": _message("prelievo 40", OWNER_ID)})
+
+    assert len(fake_bot.sent) == 1
+    text = fake_bot.sent[0]["text"]
+    assert "https://www.notion.so/Prelievo_di_prova-0123456789abcdef0123456789abcdef" in text
+    assert "a mano" in text
+    # Testo semplice: un link con "_" non deve rompere il Markdown.
+    assert fake_bot.sent[0].get("parse_mode") is None
