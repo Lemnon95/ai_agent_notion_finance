@@ -114,16 +114,15 @@ def load_status_text(
         # Un giorno di margine (il filtro di Notion su date con orario puo usare confini UTC), poi
         # i confini locali prima dei controlli: conta solo il mese della data della spesa.
         day = dt.timedelta(days=1)
-        rows = [
-            other
-            for other in gateway.query_transactions(start - day, end + day)
-            if other.date is not None and start <= other.date <= end
-        ]
+        read = gateway.query_transactions(start - day, end + day)
+        rows = [other for other in read if other.date is not None and start <= other.date <= end]
         # Notion puo non mostrare ancora una pagina salvata pochi istanti prima: le spese recenti
         # della chat entrano nel calcolo se non sono gia tra le righe lette (vale la versione di
         # Notion) e se non sono la riga stessa.
         saved_id = _norm_id(row.page_id)
-        seen = {_norm_id(other.page_id) for other in rows}
+        # Anche le righe lette fuori dal mese (giorno di margine): una spesa recente spostata in
+        # Notion a un altro mese non torna nel calcolo con la data vecchia.
+        seen = {_norm_id(other.page_id) for other in read}
         for recent_tx, recent_url in recent:
             try:
                 recent_id = NotionGateway._page_id_from_url(recent_url)

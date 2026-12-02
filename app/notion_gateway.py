@@ -72,7 +72,12 @@ class NotionGateway:
     def __init__(self) -> None:
         self.client = Client(auth=settings.notion_token.get_secret_value())
         self.db_id = settings.notion_db_id
-        self._props = self._db_properties()  # cache
+        try:
+            self._props = self._db_properties()  # cache
+        except BaseException:
+            # Nessuno ricevera il gateway per chiuderlo: il client si chiude qui.
+            self.client.close()
+            raise
         self._title_id_cache: dict[str, dict[str, str]] = {}
         # db relazionato -> {id pagina senza trattini -> titolo}; include anche i titoli duplicati.
         self._id_title_cache: dict[str, dict[str, str]] = {}
@@ -159,6 +164,15 @@ class NotionGateway:
                 break
         return pages
 
+    @staticmethod
+    def _pages_have(pages: list[dict[str, Any]], props: tuple[str, ...]) -> bool:
+        """Vero se ogni pagina restituisce tutte le property indicate (anche vuote)."""
+        return all(
+            prop in cast(dict[str, Any], page.get("properties", {}))
+            for page in pages
+            for prop in props
+        )
+
     def _fill_title_caches(
         self, db_id: str, pages: list[dict[str, Any]], title_prop: str = "Name"
     ) -> list[str]:
@@ -186,6 +200,9 @@ class NotionGateway:
     def _list_titles_from_relation(self, prop_name: str, title_prop: str = "Name") -> list[str]:
         db_id = self._relation_db_id(prop_name)
         pages = self._query_all_pages(db_id, filter_properties=["title"])
+        # Se Notion omette il titolo, nessuna categoria sparisce in silenzio: lettura completa.
+        if not self._pages_have(pages, (title_prop,)):
+            pages = self._query_all_pages(db_id)
         self._fresh_title_dbs.add(db_id)
         return self._fill_title_caches(db_id, pages, title_prop=title_prop)
 
@@ -244,11 +261,9 @@ class NotionGateway:
         if isinstance(name_id, str) and name_id and isinstance(budget_id, str) and budget_id:
             filter_properties = [name_id, budget_id]
         pages = self._query_all_pages(db_id, filter_properties=filter_properties)
-        # Se Notion non restituisce la property Budget non si perde nessun budget in silenzio: si
-        # rifa una volta la lettura completa.
-        if filter_properties is not None and any(
-            "Budget" not in cast(dict[str, Any], page.get("properties", {})) for page in pages
-        ):
+        # Se Notion non restituisce Name o Budget non si perde nessun budget in silenzio: si rifa
+        # una volta la lettura completa.
+        if filter_properties is not None and not self._pages_have(pages, ("Name", "Budget")):
             pages = self._query_all_pages(db_id)
         budgets = self._budgets_from_pages(pages)
         # I titoli Outcome sono gia qui: la query del mese non rilegge lo stesso database.
@@ -580,7 +595,7 @@ class NotionGateway:
         if include_undated:
             flt = {"or": [flt, {"property": "Date", "date": {"is_empty": True}}]}
 
-        out: list[StoredTx] = []
+        pages: list[dict[str, Any]] = []
         cursor: str | None = None
         while True:
             kwargs: dict[str, Any] = {
@@ -595,11 +610,16 @@ class NotionGateway:
             if cursor:
                 kwargs["start_cursor"] = cursor
             q = cast(dict[str, Any], self.client.databases.query(**kwargs))
-            for page in cast(list[dict[str, Any]], q.get("results", [])):
-                out.append(self._stored_tx_from_page(page))
+            pages.extend(cast(list[dict[str, Any]], q.get("results", [])))
             cursor = _next_cursor(q)
             if cursor is None:
                 break
+        out = [self._stored_tx_from_page(page) for page in pages]
+        # Titoli letti o riletti durante la conversione (categoria nuova o rinominata): le righe
+        # gia convertite potrebbero avere i titoli vecchi, quindi si riconverte tutto con quelli
+        # nuovi (nessuna chiamata a Notion: i DB sono gia freschi per questa query).
+        if self._fresh_title_dbs:
+            out = [self._stored_tx_from_page(page) for page in pages]
         return out
 
     # ---------- VERIFY (tipi base) ----------

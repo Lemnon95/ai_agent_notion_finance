@@ -573,7 +573,11 @@ def _schedule_status_line(
         if _clock() - scheduled_at > STATUS_MAX_AGE_SECONDS:
             return False
         undone = _undone_urls(bot_data)
-        return all(url not in undone for url in counted_urls)
+        if any(url in undone for url in counted_urls):
+            return False
+        # Il calcolo puo aver letto da Notion anche spese salvate dopo questa: un annullamento
+        # avvenuto dopo la programmazione potrebbe riguardarne una, quindi lo stato non parte.
+        return all(at < scheduled_at for at in undone.values())
 
     def open_gateway() -> ReportGateway:
         return cache

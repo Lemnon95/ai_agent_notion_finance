@@ -101,11 +101,13 @@ def _positive_amount(value: object, field: str) -> Decimal:
 
 
 def _known_tags(path: Path, value: object, label: str, tags: frozenset[str]) -> frozenset[str]:
-    """Valida una lista di tag e controlla che siano definiti in ``[tags]``."""
+    """Valida una lista di tag e controlla che siano definiti in ``[tags]``.
+
+    Il messaggio nomina la lista, mai i tag respinti (potrebbero essere valori scritti per errore).
+    """
     names = _string_list(path, value, label)
-    unknown = sorted(name for name in names if name not in tags)
-    if unknown:
-        raise ValueError(f"{path}: {label} usa tag sconosciuti: {', '.join(unknown)}")
+    if any(name not in tags for name in names):
+        raise ValueError(f"{path}: {label} usa tag non definiti in [tags]")
     return frozenset(names)
 
 
