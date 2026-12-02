@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from telegram import Update, User
+from telegram.ext import TypeHandler
 
 import app.telegram_bot as bot
 from app.analysis.ledger import LedgerConfig
@@ -96,6 +97,12 @@ class Harness:
         # del bot (per i nomi dei task degli handler con block=False).
         self.app._initialized = True
         self.app.bot._bot_user = User(id=1, first_name="Bot", is_bot=True, username="prova_bot")
+        # Spia dopo tutti gli handler: registra ogni update che il controllo ha lasciato passare.
+        self.passed: list[Update] = []
+        self.app.add_handler(TypeHandler(Update, self._record_passed), group=1)
+
+    async def _record_passed(self, update: Update, context: Any) -> None:
+        self.passed.append(update)
 
     def _open_gateway(self) -> Any:
         self.gateways_opened += 1
@@ -116,7 +123,7 @@ class Harness:
         return fake_bot
 
     def untouched(self) -> bool:
-        return self.service.calls == [] and self.gateways_opened == 0
+        return self.service.calls == [] and self.gateways_opened == 0 and self.passed == []
 
 
 def _user(user_id: int) -> dict[str, Any]:
@@ -382,5 +389,159 @@ def test_guard_runs_before_every_handler_and_blocks(closed_to_strangers: Harness
     groups = sorted(closed_to_strangers.app.handlers)
 
     assert groups[0] < 0
+    assert closed_to_strangers.app.handlers[groups[0]][0].callback is bot.access_guard
     # Un controllo con block=False non fermerebbe gli handler dei gruppi successivi.
     assert all(handler.block is True for handler in closed_to_strangers.app.handlers[groups[0]])
+
+
+# --- correzioni dopo la review Codex ------------------------------------------------------
+
+
+def test_guest_messages_are_ignored_silently_even_for_the_owner(
+    closed_to_strangers: Harness,
+) -> None:
+    # Modalita guest: il bot citato in una chat privata fra due persone.
+    msg = {**_message("caffe 2 euro", OWNER_ID), "guest_query_id": "gq-1"}
+
+    fake_bot = closed_to_strangers.process({"guest_message": msg})
+
+    assert closed_to_strangers.untouched()
+    assert fake_bot.sent == []
+    assert fake_bot.answers == []
+
+
+def test_owner_updates_of_kinds_the_bot_does_not_handle_are_stopped(
+    closed_to_strangers: Harness,
+) -> None:
+    reaction = {
+        "chat": _chat("private"),
+        "message_id": 5,
+        "user": _user(OWNER_ID),
+        "date": 0,
+        "old_reaction": [],
+        "new_reaction": [{"type": "emoji", "emoji": "👍"}],
+    }
+
+    fake_bot = closed_to_strangers.process({"message_reaction": reaction})
+
+    assert closed_to_strangers.untouched()
+    assert fake_bot.sent == []
+
+
+def test_owner_private_message_and_callback_pass_the_guard(closed_to_strangers: Harness) -> None:
+    closed_to_strangers.process({"message": _message("/start", OWNER_ID)})
+    fake_bot = closed_to_strangers.process(_callback(OWNER_ID))
+
+    assert len(closed_to_strangers.passed) == 2
+    # Il controllo non risponde alle callback ammesse: tocca all'handler che le gestisce.
+    assert fake_bot.answers == []
+
+
+def _inline_callback() -> dict[str, Any]:
+    return {
+        "callback_query": {
+            "id": "q2",
+            "chat_instance": "ci",
+            "from": _user(OWNER_ID),
+            "data": "azione",
+            "inline_message_id": "im-1",
+        }
+    }
+
+
+def _business_callback() -> dict[str, Any]:
+    data = _callback(OWNER_ID)
+    data["callback_query"]["message"]["business_connection_id"] = "bc-1"
+    return data
+
+
+@pytest.mark.parametrize(
+    "data",
+    [_callback(), _inline_callback(), _business_callback(), _callback(OWNER_ID, "group")],
+    ids=["stranger", "inline", "business", "group"],
+)
+def test_refused_callbacks_are_answered_without_text_and_stopped(
+    closed_to_strangers: Harness, data: dict[str, Any]
+) -> None:
+    fake_bot = closed_to_strangers.process(data)
+
+    assert closed_to_strangers.untouched()
+    assert len(fake_bot.answers) == 1
+    assert fake_bot.answers[0].get("text") is None
+    assert fake_bot.sent == []
+
+
+def test_missing_allowlist_key_closes_the_bot(closed_to_strangers: Harness) -> None:
+    del closed_to_strangers.app.bot_data["allowed_user_ids"]
+
+    fake_bot = closed_to_strangers.process({"message": _message("caffe 2 euro", OWNER_ID)})
+
+    assert closed_to_strangers.untouched()
+    assert len(fake_bot.sent) == 1
+    assert "TELEGRAM_ALLOWED_USER_IDS" in fake_bot.sent[0]["text"]
+
+
+def test_error_in_the_access_check_closes_the_bot(
+    closed_to_strangers: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> str | None:
+        raise RuntimeError("dettaglio-privato")
+
+    monkeypatch.setattr(bot, "_refusal", broken)
+    caplog.set_level(logging.DEBUG)
+
+    closed_to_strangers.process({"message": _message("caffe 2 euro", OWNER_ID)})
+    closed_to_strangers.process(_callback(OWNER_ID))
+
+    assert closed_to_strangers.untouched()
+    assert "dettaglio-privato" not in caplog.text
+
+
+class SlowBot(FakeBot):
+    """Bot i cui invii restano in attesa finche il test non li sblocca."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = 0
+        self.release = asyncio.Event()
+
+    async def send_message(self, **kwargs: Any) -> None:
+        self.started += 1
+        await self.release.wait()
+        self.sent.append(kwargs)
+
+
+def test_slow_refusals_do_not_hold_the_owner_updates(closed_to_strangers: Harness) -> None:
+    app = closed_to_strangers.app
+    slow = SlowBot()
+    limit = bot.MAX_PENDING_REFUSALS
+    assert 1 <= limit <= 100
+
+    async def run() -> None:
+        for i in range(limit + 10):
+            spam = Update.de_json({"update_id": i, "message": _message("spam")}, slow)  # type: ignore[arg-type]
+            await asyncio.wait_for(app.process_update(spam), 1)
+        owner_data = {"update_id": 900, "message": _message("caffe 2 euro", OWNER_ID)}
+        owner = Update.de_json(owner_data, FakeBot())  # type: ignore[arg-type]
+        await asyncio.wait_for(app.process_update(owner), 1)
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        assert closed_to_strangers.service.calls == [
+            ("process_text", "caffe 2 euro", PRIVATE_CHAT_ID)
+        ]
+        # Oltre il limite i rifiuti si scartano: niente coda infinita di invii.
+        assert slow.started == limit
+
+        slow.release.set()
+        current = asyncio.current_task()
+        await asyncio.gather(*[t for t in asyncio.all_tasks() if t is not current])
+        assert len(slow.sent) == limit
+
+        # Finiti gli invii, i rifiuti ripartono.
+        again = Update.de_json({"update_id": 901, "message": _message("spam")}, slow)  # type: ignore[arg-type]
+        await app.process_update(again)
+        await asyncio.gather(*[t for t in asyncio.all_tasks() if t is not current])
+        assert len(slow.sent) == limit + 1
+
+    asyncio.run(run())
