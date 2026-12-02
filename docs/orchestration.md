@@ -154,3 +154,16 @@ Linux in WSL), con la review High lanciata dall'orchestratore principale fra due
   (messaggio all'agente) dopo il reset; prima di riprenderlo verificare lo stato del repository.
 - **File per l'utente**: proposte da approvare in linguaggio semplice, raggruppate, con le sole
   decisioni da prendere in evidenza (un primo elenco tecnico non era comprensibile).
+
+## Lezioni Apprese (Punti Aperti, 2026-12-02)
+
+- Sette blocchi in sequenza, un sotto-agente Claude ciascuno: 9 run del worker, circa 0,24 $.
+  Ogni review Codex al primo giro ha trovato da 1 a 4 P1, quasi tutti fondati.
+- **Limite d'uso di Codex**: se la review non parte, il blocco puo andare in `main` con
+  `make check` verde e la review si fa dopo, sull'intervallo di commit; le correzioni si fanno in
+  un worktree separato (`git worktree add .tmp/wt-main main`, symlink `.venv` verso quello del
+  repo) mentre il blocco successivo lavora nella cartella principale. Il finding che tocca la
+  stessa zona del blocco in corso va a quel blocco.
+- La review tutta in WSL (`scripts/codex_review_wsl.sh`) e piu veloce di quella con la copia su
+  Windows: usata per tutti i blocchi del 2026-12-02.
+

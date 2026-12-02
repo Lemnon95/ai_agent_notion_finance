@@ -5,21 +5,18 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-02 (blocco `report-edge-cases` su branch, review e ricontrollo Codex chiusi, da mergiare)
+**Ultimo aggiornamento:** 2026-12-02 (punti aperti 1–8 della Phase 1 chiusi, 7 blocchi in `main`)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
-esistente. **Phase 1 completa al 2026-12-01: passi 1–9 in `main`** (pushati dall'utente),
-`make check` verde (648 test). Punti aperti in ordine di priorita nella sezione "Punti Aperti";
-la Phase 2 dipende dalla decisione sull'hosting. Dopo la Phase 1: blocco `allowlist-all` (punto
-aperto 1) e blocco `report-integrity` (punto aperto 2) in `main` locale (non ancora pushati al
-2026-12-02); blocco `transfer-atomic` (punti aperti 1 e 3) e blocco `status-speed` (punti aperti
-4, 5 e 7) in `main` locale; blocco `envelope-cycles` (ribasamento del punto aperto 6) in `main`
-locale (property `Chiusa il` creata in Notion, vuota); blocco `envelope-command` (punto aperto 8)
-sul branch `feat/envelope-command`, `make check` verde (1043 test), non ancora in `main`; blocco
-`report-edge-cases` (punto aperto 6) sul branch `feat/report-edge-cases` (con `main` mergiato),
-`make check` verde (1142 test), review e ricontrollo Codex chiusi, non ancora in `main`.
+esistente. **Phase 1 completa al 2026-12-01** (passi 1–9). Il 2026-12-02 sono stati chiusi i punti
+aperti 1–8 con sette blocchi, tutti in `main` locale (da pushare a cura dell'utente), `make check`
+verde (1142 test), ognuno con review Codex: `allowlist-all`, `report-integrity`,
+`transfer-atomic`, `status-speed`, `envelope-cycles` (property `Chiusa il` creata in Notion,
+vuota), `envelope-command` (review fatta dopo il merge, correzioni in `main`),
+`report-edge-cases`. Dettagli nelle sezioni "Dopo Phase 1 – Blocco ...". Resta rinviata solo la
+relation `Accantonamento` compilata dall'LLM. Prossimo lavoro: studio della Phase 2.
 
 Fatto il 2026-11-30:
 
@@ -625,11 +622,9 @@ review Codex della documentazione del 2026-12-01.
 
 ## Prossimi Passi Possibili
 
-- Review Codex di `envelope-command` (interrotta dal limite d'uso), poi merge di
-  `feat/envelope-command` dopo la verifica dell'orchestratore principale.
-- Merge di `feat/report-edge-cases` dopo la verifica dell'orchestratore principale.
-- Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
-  `Subscriptions` e notifiche programmate con deduplica.
+- **Studio della Phase 2** (chiesto dall'utente il 2026-12-02): aggiornare
+  `hosting-feasibility.md` (scelta AWS Lambda del 2026-11-11, pacchetto oltre 250 MB per litellm)
+  e definire avvisi di rinnovo del DB `Subscriptions` e notifiche programmate con deduplica.
 - Domande aperte del design (rimborsi, storage per Phase 2–3, schema del DB `Subscriptions`).
 
 ## File Locale Privato
@@ -643,19 +638,18 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 
 ## In Attesa Dall'Utente
 
-- Aggiungere `TELEGRAM_ALLOWED_USER_IDS=<proprio id Telegram>` al `.env` (dopo il merge di
-  `allowlist-all`, senza questa voce il bot rifiuta tutto, anche le spese; la risposta mostra
-  l'id da aggiungere).
-- Riavviare il bot per caricare passi 2–9 e la categoria `AI`.
+- Push di `main` (sette blocchi del 2026-12-02) e **riavvio del bot**: senza riavvio il bot gira
+  con il codice vecchio (niente `/accantonamenti`, allowlist solo sui comandi report).
+  `TELEGRAM_ALLOWED_USER_IDS` e gia nel `.env` (fatto dall'utente il 2026-12-02): ora vale per
+  tutti i messaggi.
 - Da dicembre non registrare piu gli accantonamenti mensili (condominio, bollo, tagliando,
   assicurazione): le quote maturano da sole e una riga con quelle parole verrebbe letta come
   pagamento dalla busta. Registrare solo i pagamenti veri.
   Una riga diventa pagamento di una busta solo se: busta attiva, riga con categoria, parola
   chiave a parola intera nel `Name`, data strettamente successiva alla data saldo (rettifiche e
   poker hanno precedenza).
-- Ribasare in Notion le buste che il report segna "da ribasare" (dal mese dopo la scadenza), dopo
-  il merge di `envelope-cycles` e la creazione della property `Chiusa il` (date) nel DB
-  `Accantonamenti`, con la **nuova procedura** (i mesi passati restano fermi):
+- Ribasare in Notion le buste che il report segna "da ribasare" (dal mese dopo la scadenza), con
+  la **nuova procedura** (i mesi passati restano fermi):
   1. sulla riga attuale della busta scrivere in `Chiusa il` la data del ribasamento (a fine
      giornata, dopo aver registrato i pagamenti del giorno);
   2. creare una riga nuova con lo stesso `Name`, `Data saldo iniziale` = quella data, `Saldo
@@ -664,7 +658,6 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
   Per chiudere una busta che non serve piu basta il passo 1; non togliere `Attivo` (la riga
   sparirebbe anche dai mesi passati). Non modificare `Saldo iniziale` o `Data saldo iniziale` di una
   riga gia usata: riscriverebbe la storia.
-- Push dei commit successivi a quelli gia pushati (lo fa l'utente).
 
 ## Problemi Noti
 
