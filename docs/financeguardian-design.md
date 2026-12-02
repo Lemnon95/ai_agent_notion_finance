@@ -133,10 +133,11 @@ Note:
 - `legacy` e `transfer` hanno lo stesso effetto sui totali (fuori da spese ed entrate effettive):
   la distinzione serve solo al report.
 - Un trasferimento a una sola gamba (nessuna riga opposta con stesso importo, data ±1 giorno e
-  stessa categoria) resta `transfer` ma compare tra le anomalie. L'abbinamento e uno a uno e greedy
-  in ordine di data: corretto con una sola categoria di trasferimento per riga (oggi `Prelievo`);
-  con piu categorie di trasferimento sulla stessa riga potrebbe lasciare scoperte coppie valide
-  (limite noto, review del 2026-11-30).
+  almeno una categoria di trasferimento comune) resta `transfer` ma compare tra le anomalie.
+  L'abbinamento e uno a uno e deterministico (blocco `report-edge-cases`, sezione "Casi Rari Del
+  Report"): prima il massimo di righe del mese abbinate, poi il massimo di righe abbinate, poi la
+  data piu vicina, poi l'ordine (data, `page_id`); funziona anche con piu categorie di trasferimento
+  sulla stessa riga.
 - Importi mancanti, non positivi o non finiti → `unclassified` con anomalia, fuori dai totali.
   Ogni riga e arrotondata al centesimo prima di sommare. Righe `legacy` senza account non sono
   anomalia (il vecchio sistema non aveva account); righe senza data restano nel registro con
@@ -154,9 +155,11 @@ Note:
 report del mese usa la chiamata di default per tutti i totali, poi conta a parte le righe senza
 data con una query dedicata (`include_undated=True` su un intervallo vuoto oppure un metodo
 apposito) e le mostra come anomalia "N righe senza data", **senza attribuirle al mese**. Il bot
-salva solo date senza orario, quindi i confini del mese non hanno problemi di fuso; righe con
-orario inserite a mano vengono convertite a `Europe/Rome` (comportamento del filtro Notion ai
-confini da verificare se capitano).
+salva solo date senza orario; righe con orario inserite a mano vengono convertite a `Europe/Rome`.
+Il filtro di Notion su una data con orario puo usare il confine UTC (le 00:30 dell'1/1 a Roma sono
+ancora il 31/12 in UTC): `query_transactions` chiede a Notion dal giorno prima di `start` e applica
+i confini esatti sulla data locale, per tutte le letture di un periodo (report, `/budget`, riga di
+stato, `/accantonamenti`). La fine non serve allargarla: Roma e avanti rispetto a UTC.
 
 ### Regole
 
@@ -583,9 +586,9 @@ regola `UNKNOWN`, come prima.
 
 | Motivo (`kind`) | Quando | Testo per l'utente |
 |---|---|---|
-| `unreachable` | lettura Notion fallita, paginazione incompleta, relation troncata | "Notion non è raggiungibile" (invariato) |
+| `unreachable` | lettura Notion fallita, paginazione incompleta | "Notion non è raggiungibile" (invariato) |
 | `invalid_data` | `InvalidDataError` (`app/analysis/errors.py`): busta malformata, colonna `Budget` mancante o non numerica in `Outcome`, budget non valido o ambiguo | "Dati in Notion non validi: <dettaglio>" con nome della busta o categoria e della property, mai importi |
-| `incomplete_data` | una riga usata dai conti ha relation non risolte | "Dati incompleti: N movimenti con categoria o conto non riconosciuti in Notion", elenco data e nome in `/report` |
+| `incomplete_data` | una riga usata dai conti ha relation non risolte o troncate (dal 2026-12-02), oppure e non valida fuori dal mese o senza nome con una regola a tag (sezione "Casi Rari Del Report") | "Dati incompleti: N movimenti con categoria o conto non riconosciuti in Notion", elenco data e nome in `/report` |
 | `engine_error` | qualunque altra eccezione del motore (es. `page_id` duplicato) | "Errore nel calcolo del report"; nei log solo il tipo |
 
 - **Righe che contano per `incomplete_data`**: quelle del mese; quelle da gennaio se c'e una regola
@@ -604,17 +607,59 @@ regola `UNKNOWN`, come prima.
   mancante o non valido, XOR, nessuna categoria) → nessuna riga di stato, log col solo tipo.
 - **`/budget`** mostra anche "N righe senza data: dettagli con /report" (il conteggio, come nel
   report, riguarda tutte le righe senza data, non solo quelle del mese).
-- **Limiti noti (review del 2026-12-02)**: righe non valide (importo mancante, XOR, senza
-  categoria) del mese restano anomalie visibili con report `OK`; quelle fuori dal mese usate dalle
-  regole annuali o dai saldi delle buste non sono segnalate. Una relation non risolta nel giorno di
-  margine puo dare una falsa anomalia "trasferimento senza contropartita" (totali corretti). Una
-  riga con `Name` vuoto non riceve tag e sfugge alle regole a tag senza anomalia. La riga di stato
-  legge il mese con un giorno di margine e applica i confini locali; il report da inizio anno no
-  (righe con orario inserite a mano a cavallo della mezzanotte UTC del 1 gennaio).
+- **Limiti noti della review del 2026-12-02**: chiusi dal blocco `report-edge-cases` (sezione
+  "Casi Rari Del Report"). Resta voluto: righe non valide (importo mancante, XOR, senza categoria)
+  **del mese** sono anomalie visibili con report `OK`.
 - **Testi**: `/report` e `month_check` usano lo stesso testo (`report_text.problem_text`);
   `/budget` la stessa frase con "❔" e, per dati incompleti, "Dettagli con /report". Il bot
   risponde solo all'utente in allowlist in chat privata, quindi il nome della busta si puo
   mostrare; i messaggi di `InvalidDataError` non contengono mai importi.
+
+## Casi Rari Del Report (2026-12-02)
+
+Blocco `report-edge-cases` (punto aperto 6 del checkpoint, salvo il ribasamento chiuso prima).
+
+- **Abbinamento dei trasferimenti**: non piu greedy. Per ogni gruppo di gambe collegate (stesso
+  importo, data ±1 giorno, almeno una categoria di trasferimento comune) si cerca l'abbinamento uno a
+  uno che, nell'ordine: abbina piu righe **del mese** possibile (le righe del giorno di margine fanno
+  solo da contropartita e non "rubano" la coppia a una riga del mese), poi piu righe in tutto, poi
+  la data piu vicina, poi l'ordine stabile (data, `page_id`). Ricerca esatta per gruppi piccoli,
+  greedy per distanza oltre un limite (gruppi enormi non realistici). Il risultato non dipende
+  dall'ordine di lettura e non cambia nei casi senza ambiguita. Limite inevitabile: con coppie
+  uguali ai bordi la scelta favorisce l'assenza di anomalie nel mese; una gamba davvero mancante a
+  cavallo puo restare nascosta se un'altra riga uguale del giorno di margine la copre.
+- **Giorno di margine con relation non risolta**: una gamba senza coppia non e "senza
+  contropartita" se c'e una riga con categoria (`Outcome` o `Income`) non riconosciuta, stesso
+  importo e data ±1 giorno: potrebbe essere la contropartita. Nel mese quella riga rende comunque il
+  report `UNKNOWN`; nel giorno di margine non genera piu anomalie sul mese.
+- **Righe non valide fuori dal mese** (importo mancante o non valido, XOR, nessuna categoria): se
+  rientrano nel periodo usato da una regola annuale attiva (da gennaio) o da un ciclo di busta
+  mostrato (dopo la data saldo piu vecchia), il report e `UNKNOWN` con `incomplete_data`, come le
+  relation non risolte; `/report` le elenca con il motivo ("Dati incompleti: N movimenti da
+  correggere in Notion"). Con una regola annuale solo disattivata il mese non si blocca e la regola
+  resta `DISABLED` senza valore. Quelle del mese restano anomalie con report `OK` (sono gia
+  visibili nel mese). `/accantonamenti` tratta allo stesso modo le righe non valide nella sua
+  finestra (la riga di stato della busta lo faceva gia).
+- **`Name` vuoto**: nuova anomalia `missing_name` ("nome mancante", nome mostrato come "(senza
+  nome)"). Soluzione piu semplice coerente: una **spesa effettiva** senza nome rende il report
+  `UNKNOWN` (`incomplete_data`) solo se puo toccare una regola a tag **attiva** nel suo periodo: un
+  limite con filtro sui tag (e la categoria del filtro, se c'e) oppure un budget di categoria Notion
+  con un'esclusione a tag su quella categoria. Altrimenti e solo un'anomalia. La riga di stato tace
+  se una spesa del mese senza nome puo toccare una regola a tag toccata dalla spesa salvata.
+- **Motivi nel testo**: le righe da correggere mostrano il motivo quando non sono solo relation non
+  risolte (stessa frase di prima in quel caso). Il JSON di `month_check` non cambia forma: le righe
+  di `problem` restano senza codici.
+- **Righe senza data**: il conteggio compare anche con report `UNKNOWN` in `/report`,
+  `month_check` e `/budget`, quando e disponibile (non dopo un errore di lettura o del motore).
+- **Confini UTC**: vedi "Righe Senza Data" (query dal giorno prima, confini locali esatti nel
+  gateway).
+- **Relation troncata** (finding della review `envelope-command`): prima faceva fallire tutta la
+  lettura (`unreachable`), anche per una riga del giorno di margine come domani in
+  `/accantonamenti` o nella riga di stato. Ora il gateway scarta prima le righe fuori dal periodo
+  per data locale e marca come non risolta (segnaposto `(relation troncata)` in
+  `unresolved_relations`) una riga con relation troncata: nella finestra effettiva diventa "dati
+  incompleti" con la riga elencata, nel margine e ignorata come le altre relation non risolte.
+  `review_labels` non propone mai modifiche per righe con relation non risolte.
 
 ## Velocita Della Riga Di Stato (2026-12-02)
 
