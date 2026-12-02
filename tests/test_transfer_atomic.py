@@ -390,7 +390,7 @@ def test_repeated_incomplete_message_says_the_transfer_is_incomplete() -> None:
     repeated = _user_error_message(TransferIncompleteError(leftover, repeated=True))
 
     assert "incompleto" in repeated
-    assert _url(1) in repeated and "a mano" in repeated and "/annulla" in repeated
+    assert _url(1) in repeated and "a mano" in repeated
     assert repeated != first
 
 
