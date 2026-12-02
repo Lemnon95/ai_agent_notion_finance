@@ -622,6 +622,11 @@ review Codex della documentazione del 2026-12-01.
 
 ## Prossimi Passi Possibili
 
+- **Per primo, nella nuova chat**: review Codex della documentazione lanciata a fine sessione del
+  2026-12-02 (blocco `docs-points`, brief `.tmp/review-docs-points.md`, rapporto
+  `.tmp/review-docs-points-report.md`, file locali non committati). Valutare i finding sul codice,
+  correggere i documenti (test non coinvolti) e riferire all'utente; se il rapporto manca,
+  rilanciare `scripts/codex_review_wsl.sh docs-points`.
 - **Studio della Phase 2** (chiesto dall'utente il 2026-12-02): aggiornare
   `hosting-feasibility.md` (scelta AWS Lambda del 2026-11-11, pacchetto oltre 250 MB per litellm)
   e definire avvisi di rinnovo del DB `Subscriptions` e notifiche programmate con deduplica.

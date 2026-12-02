@@ -70,8 +70,18 @@ sono i valori ammessi a runtime.
   ampio va al worker DeepSeek Flash (OpenCode in WSL, agente `nf-implementer`), Codex solo per
   review dei blocchi a rischio; test prima del codice. Procedura in `docs/orchestration.md`.
 - Review indipendente con Codex Sol 6.2 High ("fai fare un check a Codex"): procedura in
-  `docs/codex-review.md`; da WSL si lancia `scripts/codex_review.sh <blocco>` (copia il repo su
-  disco Windows, perche il sandbox di Codex non legge WSL).
+  `docs/codex-review.md`; da WSL si lancia `scripts/codex_review_wsl.sh <blocco>` (CLI Linux di
+  Codex, copia senza file ignorati in `.tmp/`; usata dal 2026-12-02) oppure
+  `scripts/codex_review.sh <blocco>` (copia su disco Windows per `codex.exe`). Se Codex ha esaurito
+  la quota, il blocco puo andare in `main` e la review si fa dopo sull'intervallo di commit.
+- Con poca quota Claude un blocco puo essere orchestrato da Codex Sol 6.2 Medium
+  (`scripts/codex_orchestrate.sh`, `docs/codex-suborchestration.md`): la review High la lancia
+  l'orchestratore principale fra le fasi, perche un Codex dentro il sandbox di Codex non parte.
+- Accesso al bot: un solo controllo `access_guard` (gruppo `-1` in `app/telegram_bot.py`) applica
+  `TELEGRAM_ALLOWED_USER_IDS` a ogni update; lista vuota = bot chiuso. Nuovi handler vanno in gruppi
+  >= 0, mai prima della guardia.
+- Buste: ribasare = chiudere la riga con `Chiusa il` e crearne una nuova (la storia resta ferma);
+  non modificare saldo o data saldo di una riga gia usata. Vedi `docs/notion-schema.md`.
 - Principio: l'LLM etichetta le transazioni al salvataggio; il motore di analisi legge solo le
   etichette salvate e non chiama mai l'LLM.
 - Abitudini reali di registrazione dell'utente e osservazioni sui dati: file locale non committato

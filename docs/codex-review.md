@@ -35,6 +35,15 @@ Procedura per far rivedere un lavoro (codice, design, documenti) da **Codex Sol 
 4. Riportare all'utente i finding con la propria valutazione (d'accordo / non d'accordo e perche);
    correggere solo cio che l'utente approva. Ricontrollo con Codex solo per finding gravi (P1).
 
+**Alternativa tutta in WSL** (usata dal 2026-12-02, piu veloce): `scripts/codex_review_wsl.sh
+<blocco>` usa la CLI Linux di Codex inclusa nell'estensione VS Code
+(`~/.vscode-server/extensions/openai.chatgpt-*/bin/linux-x86_64/codex`, o `CODEX_BIN`), copia il
+repo in `.tmp/codex-review-<blocco>` (stessi file esclusi), lancia `codex exec -s read-only` con
+`gpt-6.2-sol` alto e cancella la copia alla fine; rapporto ed eventi negli stessi file in `.tmp/`.
+Da lanciare dalla shell dell'orchestratore, non da dentro un sandbox Codex (bubblewrap annidato non
+parte). Per rivedere commit gia in `main` mentre la cartella principale e occupata da un altro
+blocco: `git worktree add .tmp/wt-main main`, brief in `.tmp/wt-main/.tmp/`, script lanciato da li.
+
 Se la review si interrompe (crediti esauriti, errore, nessuna sintesi finale): avvisare l'utente e,
 se d'accordo, usare un agente indipendente Claude Opus con ragionamento alto e lo stesso brief.
 

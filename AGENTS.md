@@ -62,8 +62,10 @@ Stack principale:
 - `docs/orchestration.md`: divisione del lavoro fra Claude Code, worker DeepSeek (OpenCode) e
   Codex; ciclo di un blocco, test prima del codice, modello del brief.
 - `docs/suborchestration.md`: regole per i sotto-agenti che orchestrano un passo intero.
-- `docs/codex-review.md` + `scripts/codex_review.sh`: come lanciare una review indipendente con
-  Codex Sol 6.2 High (sola lettura) quando l'utente la chiede.
+- `docs/codex-review.md` + `scripts/codex_review_wsl.sh` (tutta in WSL) o `scripts/codex_review.sh`
+  (copia su Windows): come lanciare una review indipendente con Codex Sol 6.2 High (sola lettura).
+- `docs/codex-suborchestration.md` + `scripts/codex_orchestrate.sh`: alternativa con un
+  sotto-orchestratore Codex Sol 6.2 Medium quando la quota Claude scarseggia.
 - `scripts/*.py`: diagnostica, smoke test LLM e dump tassonomia.
 
 ## Flusso Runtime
