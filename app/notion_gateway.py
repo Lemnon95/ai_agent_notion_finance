@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from notion_client import Client
 
 from .analysis.envelopes import Envelope, EnvelopeKind, validate_envelopes
+from .analysis.errors import InvalidDataError
 from .analysis.records import StoredTx
 from .models import NotionTx
 from .settings import settings
@@ -157,13 +158,23 @@ class NotionGateway:
         """
         Legge i budget delle categorie Outcome dalla property numerica `Budget`.
 
-        Pagina il database relazionato da `Outcome` e usa il titolo `Name` come chiave. Le pagine
-        con titolo vuoto (dopo strip) o senza un numero `Budget` (property mancante o valore
-        `None`) vengono escluse; i numeri vengono convertiti con `Decimal(str(...))`.
-        Un numero non valido (booleano, NaN, infinito) o una categoria duplicata con budget
-        diversi sollevano `ValueError` con il nome della categoria.
+        Verifica prima lo schema: la colonna `Budget` deve esistere ed essere `number`, altrimenti
+        `InvalidDataError` (le regole di categoria non spariscono in silenzio). Pagina il database
+        relazionato da `Outcome` e usa il titolo `Name` come chiave. Le pagine con titolo vuoto
+        (dopo strip) o senza un numero `Budget` (valore `None`) vengono escluse; i numeri vengono
+        convertiti con `Decimal(str(...))`. Un numero non valido (booleano, NaN, infinito) o una
+        categoria duplicata con budget diversi sollevano `InvalidDataError` con il solo nome della
+        categoria, mai il valore.
         """
         db_id = self._relation_db_id("Outcome")
+        # Senza la colonna numerica le regole di categoria sparirebbero in silenzio: errore di
+        # schema (report UNKNOWN), mai "nessun budget".
+        db = cast(dict[str, Any], self.client.databases.retrieve(db_id))
+        schema = cast(dict[str, Any], db.get("properties", {}))
+        if cast(dict[str, Any], schema.get("Budget") or {}).get("type") != "number":
+            raise InvalidDataError(
+                "nel database delle categorie Outcome manca la colonna Budget di tipo numero"
+            )
         budgets: dict[str, Decimal] = {}
         without_budget: set[str] = set()
         cursor: str | None = None
@@ -188,11 +199,10 @@ class NotionGateway:
                     else None
                 )
                 if budget is None or not budget.is_finite():
-                    raise ValueError(f"Budget non valido per la categoria '{name}': {number!r}")
+                    raise InvalidDataError(f"Budget non valido per la categoria '{name}'")
                 if name in budgets and budgets[name] != budget:
-                    raise ValueError(
-                        f"Categoria '{name}' duplicata in Notion con budget diversi: "
-                        f"{budgets[name]} e {budget}"
+                    raise InvalidDataError(
+                        f"Categoria '{name}' duplicata in Notion con budget diversi"
                     )
                 budgets[name] = budget
             cursor = _next_cursor(q)
@@ -200,7 +210,7 @@ class NotionGateway:
                 break
         ambiguous = sorted(without_budget & set(budgets))
         if ambiguous:
-            raise ValueError(
+            raise InvalidDataError(
                 "Categorie duplicate in Notion, una con Budget e una senza: " + ", ".join(ambiguous)
             )
         return budgets
@@ -217,15 +227,16 @@ class NotionGateway:
         letta. A fine lettura valida l'insieme con :func:`validate_envelopes`.
 
         Prima delle righe verifica lo schema del database (anche se e vuoto): una property mancante
-        o di tipo diverso solleva ``ValueError``, cosi un database rinominato o malformato non passa
-        mai per "nessuna busta". Nelle righe attive ogni property deve avere il tipo atteso.
+        o di tipo diverso solleva ``InvalidDataError``, cosi un database rinominato o malformato
+        non passa mai per "nessuna busta". Nelle righe attive ogni property deve avere il tipo
+        atteso. I messaggi d'errore nominano solo la busta e la property, mai i valori.
         """
         db = cast(dict[str, Any], self.client.databases.retrieve(database_id))
         schema = cast(dict[str, Any], db.get("properties", {}))
         for prop_name, expected in ENVELOPE_PROPS.items():
             actual = cast(dict[str, Any], schema.get(prop_name) or {}).get("type")
             if actual != expected:
-                raise ValueError(
+                raise InvalidDataError(
                     f"DB delle buste: property '{prop_name}' mancante o di tipo {actual!r}, "
                     f"atteso '{expected}'"
                 )
@@ -254,24 +265,26 @@ class NotionGateway:
         page_id = cast(str, page["id"])
         active = cast(dict[str, Any] | None, props.get("Attivo"))
         if not active or active.get("type") != "checkbox":
-            raise ValueError(f"Property 'Attivo' mancante o non checkbox nella busta {page_id}")
+            raise InvalidDataError(
+                f"Property 'Attivo' mancante o non checkbox nella busta {page_id}"
+            )
         checked = active.get("checkbox")
         if not isinstance(checked, bool):
-            raise ValueError(f"Property 'Attivo' senza valore booleano nella busta {page_id}")
+            raise InvalidDataError(f"Property 'Attivo' senza valore booleano nella busta {page_id}")
         if not checked:
             return None
 
         name = self._extract_title(page)
         if not name:
-            raise ValueError(f"Busta senza nome (page_id {page_id})")
+            raise InvalidDataError(f"Busta senza nome (page_id {page_id})")
 
         tipo_prop = cast(dict[str, Any] | None, props.get("Tipo"))
         if not tipo_prop or tipo_prop.get("type") != "select":
-            raise ValueError(f"Property 'Tipo' mancante o non select nella busta '{name}'")
+            raise InvalidDataError(f"Property 'Tipo' mancante o non select nella busta '{name}'")
         select = cast(dict[str, Any] | None, tipo_prop.get("select"))
         kind_name = cast(str | None, (select or {}).get("name"))
         if not kind_name or not kind_name.strip():
-            raise ValueError(f"Property 'Tipo' senza valore nella busta '{name}'")
+            raise InvalidDataError(f"Property 'Tipo' senza valore nella busta '{name}'")
 
         initial_balance = self._envelope_number(props, "Saldo iniziale", name, required=True)
         target_amount = self._envelope_number(props, "Importo previsto", name)
@@ -280,7 +293,7 @@ class NotionGateway:
         if period is None:
             period_months: int | None = None
         elif period != period.to_integral_value():
-            raise ValueError(
+            raise InvalidDataError(
                 f"Property 'Periodicita (mesi)' deve essere intera nella busta '{name}'"
             )
         else:
@@ -307,56 +320,73 @@ class NotionGateway:
     def _envelope_number(
         props: dict[str, Any], prop_name: str, name: str, *, required: bool = False
     ) -> Decimal | None:
-        """Numero di una property: ``None`` se opzionale e assente, ``ValueError`` se non valido."""
+        """Numero di una property: ``None`` se opzionale e assente, errore se non valido."""
         prop = cast(dict[str, Any] | None, props.get(prop_name))
         if not prop or prop.get("type") != "number":
-            raise ValueError(f"Property '{prop_name}' mancante o non numerica nella busta '{name}'")
+            raise InvalidDataError(
+                f"Property '{prop_name}' mancante o non numerica nella busta '{name}'"
+            )
         if "number" not in prop:
-            raise ValueError(f"Property '{prop_name}' senza chiave 'number' nella busta '{name}'")
+            raise InvalidDataError(
+                f"Property '{prop_name}' senza chiave 'number' nella busta '{name}'"
+            )
         number = prop.get("number")
         if number is None:
             if required:
-                raise ValueError(f"Property '{prop_name}' senza valore nella busta '{name}'")
+                raise InvalidDataError(f"Property '{prop_name}' senza valore nella busta '{name}'")
             return None
         if not isinstance(number, int | float) or isinstance(number, bool):
-            raise ValueError(f"Property '{prop_name}' non numerica nella busta '{name}'")
+            raise InvalidDataError(f"Property '{prop_name}' non numerica nella busta '{name}'")
         value = Decimal(str(number))
         if not value.is_finite():
-            raise ValueError(f"Property '{prop_name}' non finita nella busta '{name}'")
+            raise InvalidDataError(f"Property '{prop_name}' non finita nella busta '{name}'")
         return value
 
     def _envelope_date(
         self, props: dict[str, Any], prop_name: str, name: str, *, required: bool = False
     ) -> dt.date | None:
-        """Data di una property: ``None`` se opzionale e assente, ``ValueError`` se obbligatoria."""
+        """Data di una property: ``None`` se opzionale e assente, errore se obbligatoria."""
         prop = cast(dict[str, Any] | None, props.get(prop_name))
         if not prop or prop.get("type") != "date":
-            raise ValueError(f"Property '{prop_name}' mancante o non data nella busta '{name}'")
+            raise InvalidDataError(
+                f"Property '{prop_name}' mancante o non data nella busta '{name}'"
+            )
         if "date" not in prop:
-            raise ValueError(f"Property '{prop_name}' senza chiave 'date' nella busta '{name}'")
+            raise InvalidDataError(
+                f"Property '{prop_name}' senza chiave 'date' nella busta '{name}'"
+            )
         date_obj = prop.get("date")
         if date_obj is None:
             if required:
-                raise ValueError(f"Property '{prop_name}' senza valore nella busta '{name}'")
+                raise InvalidDataError(f"Property '{prop_name}' senza valore nella busta '{name}'")
             return None
         # Vuota solo con null esplicito: un oggetto data senza 'start' testuale e malformato.
         start = date_obj.get("start") if isinstance(date_obj, dict) else None
         if not isinstance(start, str) or not start:
-            raise ValueError(f"Property '{prop_name}' con data malformata nella busta '{name}'")
-        return self._parse_notion_date(start)
+            raise InvalidDataError(
+                f"Property '{prop_name}' con data malformata nella busta '{name}'"
+            )
+        try:
+            return self._parse_notion_date(start)
+        except ValueError as exc:
+            raise InvalidDataError(
+                f"Property '{prop_name}' con data malformata nella busta '{name}'"
+            ) from exc
 
     @staticmethod
     def _envelope_keywords(props: dict[str, Any], name: str) -> tuple[str, ...]:
         """Parole chiave dal rich_text, divise sulle virgole, senza voci vuote."""
         prop = cast(dict[str, Any] | None, props.get("Parole chiave"))
         if not prop or prop.get("type") != "rich_text":
-            raise ValueError(f"Property 'Parole chiave' mancante o non testo nella busta '{name}'")
+            raise InvalidDataError(
+                f"Property 'Parole chiave' mancante o non testo nella busta '{name}'"
+            )
         parts = prop.get("rich_text")
         # Vuoto solo con lista vuota: ogni parte deve avere un plain_text testuale.
         if not isinstance(parts, list) or not all(
             isinstance(part, dict) and isinstance(part.get("plain_text"), str) for part in parts
         ):
-            raise ValueError(f"Property 'Parole chiave' malformata nella busta '{name}'")
+            raise InvalidDataError(f"Property 'Parole chiave' malformata nella busta '{name}'")
         text = "".join(cast(str, part["plain_text"]) for part in parts)
         return tuple(keyword.strip() for keyword in text.split(",") if keyword.strip())
 

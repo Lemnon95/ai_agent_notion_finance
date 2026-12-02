@@ -25,6 +25,7 @@ from decimal import (
 )
 from typing import Any, Literal, NoReturn, cast
 
+from .errors import InvalidDataError
 from .ledger import MAX_AMOUNT, Ledger, cents, valid_amount
 from .records import StoredTx
 from .rules import contains_word
@@ -76,7 +77,7 @@ class Envelope:
 
     def __post_init__(self) -> None:
         if not self.name.strip():
-            raise ValueError(f"Busta senza nome (page_id {self.page_id})")
+            raise InvalidDataError(f"Busta senza nome (page_id {self.page_id})")
         if self.kind not in ("accantonamento", "bankroll"):
             self._error("Tipo", f"valore non ammesso: {self.kind!r}")
         # copy_abs e i confronti sono esatti: non dipendono dal contesto decimale di chi chiama.
@@ -109,7 +110,7 @@ class Envelope:
             self._validate_sinking()
 
     def _error(self, prop: str, detail: str) -> NoReturn:
-        raise ValueError(f"Busta '{self.name}' - {prop}: {detail}")
+        raise InvalidDataError(f"Busta '{self.name}' - {prop}: {detail}")
 
     def _check_amount(self, prop: str, value: Decimal) -> None:
         if not value.is_finite() or value < 0 or value >= MAX_AMOUNT or _too_many_decimals(value):
@@ -203,13 +204,15 @@ def validate_envelopes(envelopes: Sequence[Envelope]) -> None:
     for envelope in envelopes:
         key = envelope.name.casefold()
         if key in by_name:
-            raise ValueError(f"Buste con lo stesso nome: '{envelope.name}' e '{by_name[key].name}'")
+            raise InvalidDataError(
+                f"Buste con lo stesso nome: '{envelope.name}' e '{by_name[key].name}'"
+            )
         by_name[key] = envelope
         if envelope.kind == "bankroll":
             bankrolls.append(envelope)
     if len(bankrolls) > 1:
         names = ", ".join(envelope.name for envelope in bankrolls)
-        raise ValueError(f"Piu di una busta bankroll: {names}")
+        raise InvalidDataError(f"Piu di una busta bankroll: {names}")
 
 
 def matching_envelopes(tx: StoredTx, envelopes: Iterable[Envelope]) -> tuple[Envelope, ...]:

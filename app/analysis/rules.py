@@ -24,6 +24,7 @@ from decimal import (
 )
 from typing import Literal
 
+from .errors import InvalidDataError
 from .ledger import Ledger, cents, valid_amount
 from .records import StoredTx
 
@@ -132,7 +133,8 @@ def category_budget_rules(
         if category in ignore or category in legacy:
             continue
         if not budget.is_finite() or budget < 0:
-            raise ValueError(f"Budget non valido per la categoria '{category}': {budget}")
+            # Solo il nome: il messaggio puo arrivare all'utente, mai l'importo.
+            raise InvalidDataError(f"Budget negativo o non valido per la categoria '{category}'")
         rules.append(
             Rule(
                 id=f"budget:{category}",

@@ -14,6 +14,7 @@ import datetime as dt
 from collections.abc import Callable
 
 from .analysis.envelopes import sinking_matcher
+from .analysis.errors import InvalidDataError
 from .analysis.ledger import classify
 from .analysis.records import StoredTx
 from .analysis.rules import category_budget_rules
@@ -94,6 +95,10 @@ def load_status_text(
             calendar.monthrange(row.date.year, row.date.month)[1],
         )
         rows = gateway.query_transactions(start, end)
+        # Una riga con categoria o conto non riconosciuti potrebbe toccare le stesse regole: niente
+        # stato basato su dati incompleti.
+        if any(any(other.unresolved_relations.values()) for other in rows):
+            raise InvalidDataError("movimenti del mese con categoria o conto non riconosciuti")
         results = status_results(
             row,
             rows,
