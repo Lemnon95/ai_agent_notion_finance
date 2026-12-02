@@ -379,7 +379,7 @@ class NotionGateway:
         props = cast(dict[str, Any], page.get("properties", {}))
         page_id = cast(str, page["id"])
         active = cast(dict[str, Any] | None, props.get("Attivo"))
-        if not active or active.get("type") != "checkbox":
+        if not isinstance(active, dict) or active.get("type") != "checkbox":
             raise InvalidDataError(
                 f"Property 'Attivo' mancante o non checkbox nella busta {self._label(page)}"
             )
@@ -396,11 +396,11 @@ class NotionGateway:
             raise InvalidDataError(f"Busta senza nome (page_id {page_id})")
 
         tipo_prop = cast(dict[str, Any] | None, props.get("Tipo"))
-        if not tipo_prop or tipo_prop.get("type") != "select":
+        if not isinstance(tipo_prop, dict) or tipo_prop.get("type") != "select":
             raise InvalidDataError(f"Property 'Tipo' mancante o non select nella busta '{name}'")
         select = cast(dict[str, Any] | None, tipo_prop.get("select"))
-        kind_name = cast(str | None, (select or {}).get("name"))
-        if not kind_name or not kind_name.strip():
+        kind_name = select.get("name") if isinstance(select, dict) else None
+        if not isinstance(kind_name, str) or not kind_name.strip():
             raise InvalidDataError(f"Property 'Tipo' senza valore nella busta '{name}'")
 
         initial_balance = self._envelope_number(props, "Saldo iniziale", name, required=True)
@@ -441,7 +441,7 @@ class NotionGateway:
     ) -> Decimal | None:
         """Numero di una property: ``None`` se opzionale e assente, errore se non valido."""
         prop = cast(dict[str, Any] | None, props.get(prop_name))
-        if not prop or prop.get("type") != "number":
+        if not isinstance(prop, dict) or prop.get("type") != "number":
             raise InvalidDataError(
                 f"Property '{prop_name}' mancante o non numerica nella busta '{name}'"
             )
@@ -466,7 +466,7 @@ class NotionGateway:
     ) -> dt.date | None:
         """Data di una property: ``None`` se opzionale e assente, errore se obbligatoria."""
         prop = cast(dict[str, Any] | None, props.get(prop_name))
-        if not prop or prop.get("type") != "date":
+        if not isinstance(prop, dict) or prop.get("type") != "date":
             raise InvalidDataError(
                 f"Property '{prop_name}' mancante o non data nella busta '{name}'"
             )
@@ -496,7 +496,7 @@ class NotionGateway:
     def _envelope_keywords(props: dict[str, Any], name: str) -> tuple[str, ...]:
         """Parole chiave dal rich_text, divise sulle virgole, senza voci vuote."""
         prop = cast(dict[str, Any] | None, props.get("Parole chiave"))
-        if not prop or prop.get("type") != "rich_text":
+        if not isinstance(prop, dict) or prop.get("type") != "rich_text":
             raise InvalidDataError(
                 f"Property 'Parole chiave' mancante o non testo nella busta '{name}'"
             )

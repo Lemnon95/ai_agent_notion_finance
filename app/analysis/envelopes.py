@@ -214,7 +214,7 @@ def cycles_in_period(
     envelopes: Iterable[Envelope], start: dt.date, end: dt.date
 ) -> tuple[Envelope, ...]:
     """
-    Cicli mostrati nel periodo ``[start, end]``, in ordine di nome, data saldo e ``page_id``.
+    Cicli mostrati nel periodo ``[start, end]``, per nome, data saldo, chiusura e ``page_id``.
 
     Un ciclo compare se inizia entro ``end`` e non e gia chiuso prima di ``start``: nel mese di
     chiusura compaiono cosi sia il ciclo vecchio sia quello nuovo (il vecchio prima).
@@ -228,9 +228,11 @@ def cycles_in_period(
     return tuple(
         sorted(
             shown,
+            # A parita di data saldo il ciclo chiuso (anche vuoto) precede quello in corso.
             key=lambda envelope: (
                 envelope.name.casefold(),
                 envelope.initial_date,
+                envelope.closed_on or dt.date.max,
                 envelope.page_id,
             ),
         )
@@ -475,7 +477,7 @@ def envelope_reports(
     envelopes: Sequence[Envelope], ledger: Ledger, *, start: dt.date, end: dt.date
 ) -> tuple[EnvelopeReport, ...]:
     """
-    Un ``EnvelopeReport`` per ogni ciclo mostrato nel periodo, per nome, data saldo e ``page_id``.
+    Un ``EnvelopeReport`` per ogni ciclo mostrato nel periodo, nell'ordine di ``cycles_in_period``.
 
     I cicli sono scelti con ``cycles_in_period``; ``ledger`` va costruito dal chiamante con
     ``sinking_matcher(envelopes)``; le righe ambigue contano una sola volta, nella prima busta per
