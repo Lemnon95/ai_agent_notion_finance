@@ -161,7 +161,7 @@ def test_missing_file_points_to_the_example(tmp_path: Path) -> None:
         (
             '[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1\n'
             'filter = { tags_any = ["inesistente"] }\n',
-            "inesistente",
+            "filtro tag della regola 'x'",
         ),
         (
             '[[rules]]\nid = "x"\nname = "X"\ntype = "count_limit"\nlimit = 1\n'
@@ -175,7 +175,10 @@ def test_missing_file_points_to_the_example(tmp_path: Path) -> None:
             "savings",
         ),
         ("[savings]\nmonthly_goal = 300.5\n", "monthly_goal"),
-        ('[[budget_exclusions]]\ncategory = "Subscriptions"\ntags_any = ["nessuno"]\n', "nessuno"),
+        (
+            '[[budget_exclusions]]\ncategory = "Subscriptions"\ntags_any = ["nessuno"]\n',
+            "Subscriptions",
+        ),
     ],
 )
 def test_invalid_config_is_rejected_with_a_clear_message(

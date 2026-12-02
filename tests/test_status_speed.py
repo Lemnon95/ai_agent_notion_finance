@@ -419,6 +419,7 @@ class GwDatabases:
         self.tx_pages: list[dict[str, Any]] = []
         self.queries: list[dict[str, Any]] = []
         self.drop_budget_when_filtered = False
+        self.drop_when_filtered: str | None = None
 
     def retrieve(self, db_id: str) -> dict[str, Any]:
         return {"properties": self.schemas.get(db_id, _tx_schema())}
@@ -431,6 +432,9 @@ class GwDatabases:
         if self.drop_budget_when_filtered and kwargs.get("filter_properties"):
             for page in pages:
                 page["properties"].pop("Budget", None)
+        if self.drop_when_filtered and kwargs.get("filter_properties"):
+            for page in pages:
+                page["properties"].pop(self.drop_when_filtered, None)
         return {"results": pages, "has_more": False}
 
     def reads_of(self, db_id: str) -> list[dict[str, Any]]:
@@ -1051,3 +1055,133 @@ def test_month_check_stderr_never_shows_the_rejected_value(
     assert code == 1
     assert "limit" in captured.err
     assert "8642097" not in shown
+
+
+# --- correzioni dopo la review Codex ---------------------------------------------------------
+
+
+def test_bot_no_status_if_a_later_expense_is_undone_before_sending() -> None:
+    # Lo stato di A, ancora in calcolo, puo leggere da Notion la spesa B salvata dopo: se B viene
+    # annullata prima dell'invio, lo stato di A non parte.
+    chat = Chat([FIRST_RESULT, SECOND_RESULT])
+
+    async def scenario() -> None:
+        await chat.send()
+        pending, chat.app.tasks = chat.app.tasks, []
+        await chat.send()
+        await chat.annulla(list(SECOND_RESULT.saved))
+        for task in pending:
+            await task
+        await chat.run_tasks()
+
+    asyncio.run(scenario())
+
+    assert [len(m.replies) for m in chat.messages] == [1, 1]
+
+
+def test_status_after_an_older_undo_is_still_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(bot, "_clock", clock)
+    chat = Chat([FIRST_RESULT, SECOND_RESULT])
+
+    async def scenario() -> None:
+        await chat.send()
+        await chat.annulla(list(FIRST_RESULT.saved))
+        await chat.run_tasks()
+        clock.now += 1
+        await chat.send()
+        await chat.run_tasks()
+
+    asyncio.run(scenario())
+
+    assert chat.messages[1].replies[-1] == _status(NOTION_ROWS, SECOND, URL2)
+
+
+def test_recent_expense_moved_to_another_month_in_notion_is_not_added_back() -> None:
+    end_of_month = ntx("glovo cena", "22", dt.date(2026, 11, 30))
+    second = ntx("deliveroo pranzo", "10", dt.date(2026, 11, 30))
+    moved = stored(ID1, "22", dt.date(2026, 12, 1), "glovo cena", "Eating Out")
+    rows = [*NOTION_ROWS, moved]
+
+    got = _status(rows, second, URL2, recent=[(end_of_month, URL1)])
+
+    assert got == _status(rows, second, URL2)
+
+
+def test_rows_read_before_a_title_reload_use_the_reloaded_titles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway, client = _real_gateway(monkeypatch)
+    dbs = client.databases
+    dbs.tx_pages = [_tx_page("t1", outcome=("out-a",))]
+    gateway.query_transactions(*NOV_RANGE)
+
+    # Categoria rinominata e categoria nuova: la rilettura dei titoli vale per tutte le righe.
+    dbs.relation_pages["db-out"][0] = _title_page("out-a", "Ristoranti", 100)
+    dbs.relation_pages["db-out"].append(_title_page("out-new", "Nuova"))
+    dbs.tx_pages = [_tx_page("t1", outcome=("out-a",)), _tx_page("t2", outcome=("out-new",))]
+    rows = gateway.query_transactions(*NOV_RANGE)
+
+    assert [r.outcome_categories for r in rows] == [("Ristoranti",), ("Nuova",)]
+
+
+def test_budgets_fall_back_to_a_full_read_if_notion_drops_the_name_property(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway, client = _real_gateway(monkeypatch)
+    dbs = client.databases
+    dbs.drop_when_filtered = "Name"
+
+    assert gateway.read_category_budgets() == {"Eating Out": Decimal("100")}
+    assert not dbs.reads_of("db-out")[-1].get("filter_properties")
+
+
+def test_titles_fall_back_to_a_full_read_if_notion_drops_the_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway, client = _real_gateway(monkeypatch)
+    dbs = client.databases
+    dbs.drop_when_filtered = "Name"
+    dbs.tx_pages = [_tx_page("t1", outcome=("out-a",))]
+
+    (row,) = gateway.query_transactions(*NOV_RANGE)
+
+    assert row.accounts == ("Conto",)
+    assert row.outcome_categories == ("Eating Out",)
+    assert row.unresolved_relations == {}
+
+
+def test_gateway_closes_its_client_if_the_schema_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GwClient()
+
+    def broken(db_id: str) -> dict[str, Any]:
+        raise ConnectionError("token=segreto-123")
+
+    client.databases.retrieve = broken  # type: ignore[method-assign]
+    monkeypatch.setattr(notion_gateway, "Client", lambda auth: client)
+
+    with pytest.raises(ConnectionError):
+        NotionGateway()
+    assert client.closed == 1
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        RULE_HEAD + 'type = "count_limit"\nlimit = 1\nfilter = { tags_any = ["segretotag"] }\n',
+        '[[budget_exclusions]]\ncategory = "Casa"\ntags_any = ["segretotag"]\n',
+    ],
+    ids=["regola", "esclusione"],
+)
+def test_unknown_tag_errors_do_not_repeat_the_tag(tmp_path: Path, snippet: str) -> None:
+    path = tmp_path / "rules.toml"
+    path.write_text(CLASSIFICATION + snippet, encoding="utf-8")
+
+    with pytest.raises(ValueError) as info:
+        load_finance_rules(path)
+
+    message = str(info.value).replace(str(path), "rules.toml")
+    assert "tags_any" in message or "tag" in message
+    assert "segretotag" not in message
