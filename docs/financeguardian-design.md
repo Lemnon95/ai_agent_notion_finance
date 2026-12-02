@@ -142,7 +142,8 @@ Note:
   anomalia (il vecchio sistema non aveva account); righe senza data restano nel registro con
   anomalia ma fuori dai totali.
 - Relation non risolte (`StoredTx.unresolved_relations`): il tipo si calcola sui titoli risolti e la
-  riga compare tra le anomalie.
+  riga compare tra le anomalie del ledger; se la riga entra nei conti del report, il report e
+  `UNKNOWN` con dati incompleti (vedi "Integrita Del Report").
 - Nessun account: il tipo si calcola normalmente, la riga compare tra le anomalie.
 - Il tipo `savings` delle prime bozze **non esiste piu**: il risparmio e un flusso calcolato, vedi
   "Risparmio Libero".
@@ -187,9 +188,10 @@ Precisazioni del passo 5 (2026-11-30, dopo la review Codex):
 - Nel TOML uno `spending_limit` deve filtrare almeno un tag: i limiti di sola categoria vengono
   solo dalla property `Budget` di Notion. Prefissi di id riservati: `budget:` e `savings:`.
 - `Budget` = 0 e un limite valido ("non spendere"); un valore negativo, non numerico/non finito o
-  ambiguo (categoria duplicata con budget diversi o con e senza budget) e un errore. Una property
-  `Budget` mancante o di tipo diverso da `number` vale invece come "nessun budget" (punto aperto:
-  manca la verifica dello schema di `Outcome`).
+  ambiguo (categoria duplicata con budget diversi o con e senza budget) e un errore. Una
+  categoria con `Budget` vuoto non ha regola; la **colonna** `Budget` mancante o di tipo diverso
+  da `number` nel DB `Outcome` e un errore di schema (dal 2026-12-02, vedi "Integrita Del
+  Report").
 - Le `budget_exclusions` valgono solo per i budget di categoria di Notion e solo per le righe che
   hanno la categoria esclusa.
 - `[classification] transfer_categories` e obbligatorio; nomi vuoti rifiutati.
@@ -277,7 +279,8 @@ sono legacy.
    regole sovrapposte (DeepSeek dentro AI) non producono doppi conteggi.
 4. I trasferimenti interni non entrano nelle spese effettive.
 5. Righe non classificate o ambigue mostrate nel report, mai scartate in silenzio.
-6. Errore o indisponibilita di Notion → stato `UNKNOWN`, mai `OK`.
+6. Errore o indisponibilita di Notion, dati non validi, righe con relation non risolte o errore
+   del motore → stato `UNKNOWN` con il motivo, mai `OK`.
 7. Confini di periodo: date Notion trattate come date locali `Europe/Rome`; l'ultimo giorno del
    mese e incluso.
 8. Stesso input → stesso output.
@@ -484,6 +487,36 @@ tracciato in Notion: il bankroll misura la parte sui conti.
 
 Le osservazioni sui dati reali (come sono registrati poker, apparamenti, interessi, righe legacy,
 anomalie) sono nel file locale non committato [`docs/private/user-finance-context.md`](private/user-finance-context.md).
+
+## Integrita Del Report (2026-12-02)
+
+Regola concordata con l'utente: il report non dice mai `OK` con dati mancanti in silenzio; dice
+chiaramente che i dati sono incompleti e, per una busta, quale busta e quale campo. Meccanismo
+scelto (il piu semplice coerente con gli stati esistenti): **un solo stato `UNKNOWN`** del report
+piu il motivo in `MonthReport.problem` (`ReportProblem`: `kind`, `detail`, `rows`; nel JSON di
+`month_check` la chiave `problem`, `null` con dati completi). Con `UNKNOWN` nessun totale e ogni
+regola `UNKNOWN`, come prima.
+
+| Motivo (`kind`) | Quando | Testo per l'utente |
+|---|---|---|
+| `unreachable` | lettura Notion fallita, paginazione incompleta, relation troncata | "Notion non è raggiungibile" (invariato) |
+| `invalid_data` | `InvalidDataError` (`app/analysis/errors.py`): busta malformata, colonna `Budget` mancante o non numerica in `Outcome`, budget non valido o ambiguo | "Dati in Notion non validi: <dettaglio>" con nome della busta o categoria e della property, mai importi |
+| `incomplete_data` | una riga usata dai conti ha relation non risolte | "Dati incompleti: N movimenti con categoria o conto non riconosciuti in Notion", elenco data e nome in `/report` |
+| `engine_error` | qualunque altra eccezione del motore (es. `page_id` duplicato) | "Errore nel calcolo del report"; nei log solo il tipo |
+
+- **Righe che contano per `incomplete_data`**: quelle del mese; quelle da gennaio se c'e una regola
+  annuale attiva; quelle successive alla data saldo piu vecchia se ci sono buste. Non contano il
+  giorno di margine ai bordi (serve solo ad abbinare i trasferimenti) e le righe senza data. Non si
+  prova a capire quali regole la riga toccherebbe: una categoria sconosciuta puo essere qualunque
+  categoria, un conto sconosciuto puo essere legacy, quindi tutte le regole diventano `UNKNOWN`.
+- **Colonna `Budget`**: `read_category_budgets` legge lo schema del DB `Outcome` prima delle righe
+  (una chiamata in piu).
+- **Riga di stato** (passo 8): resta "in caso di errore nessun messaggio"; dati non validi o una
+  riga del mese con relation non risolte → nessuna riga di stato, log col solo tipo.
+- **Testi**: `/report` e `month_check` usano lo stesso testo (`report_text.problem_text`);
+  `/budget` la stessa frase con "❔" e, per dati incompleti, "Dettagli con /report". Il bot
+  risponde solo all'utente in allowlist in chat privata, quindi il nome della busta si puo
+  mostrare; i messaggi di `InvalidDataError` non contengono mai importi.
 
 ## Domande Aperte
 

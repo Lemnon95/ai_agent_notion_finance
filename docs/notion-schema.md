@@ -64,8 +64,9 @@ Il bot salva una sola categoria income.
 DB `Outcome`:
 
 - `Name`: `title` (valore della tassonomia)
-- `Budget`: `number`, euro. Limite mensile della categoria per FinanceGuardian. Oggi valorizzato
-  solo su alcune categorie; le macro `Wants`/`Needs` vengono ignorate dal motore e le categorie del
+- `Budget`: `number`, euro. Limite mensile della categoria per FinanceGuardian. **Colonna
+  obbligatoria** per il report (mancante o di altro tipo → report `UNKNOWN`, "dati in Notion non
+  validi"); il valore vuoto vuol dire "nessun budget". Oggi valorizzato solo su alcune categorie; le macro `Wants`/`Needs` vengono ignorate dal motore e le categorie del
   vecchio sistema di risparmio sono legacy.
 - `Spent This Month`: `rollup` (somma di una formula sulle transazioni del mese corrente)
 - `Budget Label`, `Label`: `formula`, solo visualizzazione in Notion
