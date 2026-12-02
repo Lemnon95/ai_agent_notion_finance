@@ -849,3 +849,43 @@ def test_payment_payment_text_helper() -> None:
     report = envelope_report(BOLLO, [BOLLO], ledger, start=dt.date(2026, 12, 1), end=TODAY)
 
     assert render_envelope_payment(report) == "✉️ Bollo auto: saldo 80,00€ dopo questo pagamento"
+
+
+# --- correzioni dopo la review (riga di stato) ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        tx(SAVED_ID, "50", TODAY, "bollo auto", outcome=("Poker",)),
+        tx(SAVED_ID, "50", TODAY, "bollo auto", outcome=("Apparamento",)),
+        tx(SAVED_ID, "50", TODAY, "bollo auto", income=("Rimborsi",)),
+    ],
+)
+def test_payment_whose_notion_version_is_no_longer_a_payment_gives_no_status(
+    changed: StoredTx,
+) -> None:
+    # La pagina modificata a mano in Notion non e piu un pagamento della busta (poker, rettifica,
+    # entrata): niente riga "dopo questo pagamento".
+    text, _ = _status(rows=[*ROWS, changed])
+
+    assert text is None
+
+
+def test_payment_of_a_cycle_closing_later_shows_the_balance() -> None:
+    closing_later = dataclasses.replace(BOLLO, closed_on=dt.date(2026, 12, 20))
+    envelopes = [closing_later if e is BOLLO else e for e in ENVELOPES]
+
+    text, _ = _status(envelopes=envelopes)
+
+    # Ciclo ancora in corso oggi (come in /accantonamenti): stesso saldo.
+    assert text == "✉️ Bollo auto: saldo 40,00€ dopo questo pagamento"
+
+
+def test_payment_of_a_cycle_closing_today_gives_no_status() -> None:
+    closing_today = dataclasses.replace(BOLLO, closed_on=TODAY)
+    envelopes = [closing_today if e is BOLLO else e for e in ENVELOPES]
+
+    text, _ = _status(envelopes=envelopes)
+
+    assert text is None
