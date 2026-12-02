@@ -150,6 +150,8 @@ class FakeGateway:
         self.calls: list[tuple[Any, ...]] = []
         self.threads: list[int] = []
         self.closed = 0
+        # Pagine lette per id (review: la riga di stato verifica le pagine assenti dalla query).
+        self.pages: dict[str, StoredTx | None] = {}
 
     def read_envelopes(self, database_id: str) -> list[Envelope]:
         self.threads.append(threading.get_ident())
@@ -172,6 +174,11 @@ class FakeGateway:
         if include_undated:
             return []
         return [r for r in self.rows if r.date is not None and start <= r.date <= end]
+
+    def read_transaction(self, page_id: str) -> StoredTx | None:
+        normalized = page_id.replace("-", "").lower()
+        self.calls.append(("page", normalized))
+        return self.pages.get(normalized)
 
     def close(self) -> None:
         self.closed += 1
@@ -686,6 +693,18 @@ def notion_tx(
 BOLLO_PAYMENT = notion_tx("bollo auto", "50", outcome=["Auto"])
 
 
+def _stored(saved: NotionTx, page_id: str) -> StoredTx:
+    return StoredTx(
+        page_id=page_id,
+        name=saved.description,
+        amount=saved.amount,
+        date=saved.date,
+        accounts=(saved.account,),
+        outcome_categories=tuple(saved.outcome_categories or ()),
+        income_categories=tuple(saved.income_categories or ()),
+    )
+
+
 def _status(
     saved: NotionTx = BOLLO_PAYMENT,
     rows: list[StoredTx] | None = None,
@@ -697,6 +716,12 @@ def _status(
 ) -> tuple[str | None, FakeGateway]:
     fail_on = kwargs.pop("fail_on", None)
     gateway = FakeGateway(ROWS if rows is None else rows, envelopes, fail_on=fail_on)
+    # Notion ha gia le pagine salvate (la lettura per id le trova) anche se la query per data non
+    # le restituisce ancora.
+    gateway.pages[SAVED_ID] = _stored(saved, SAVED_ID)
+    for recent_tx, recent_url in kwargs.get("recent", []):
+        recent_id = recent_url.rsplit("-", 1)[-1]
+        gateway.pages[recent_id] = _stored(recent_tx, recent_id)
     text = load_status_text(lambda: gateway, lambda: CFG, saved, url, today=today, **kwargs)
     return text, gateway
 
@@ -704,12 +729,14 @@ def _status(
 def test_payment_from_an_envelope_shows_the_balance_after_it() -> None:
     text, gateway = _status()
 
-    # 90 a oggi meno il pagamento appena salvato (non ancora visibile in Notion).
+    # 90 a oggi meno il pagamento appena salvato (non ancora visibile nella query).
     assert text == "✉️ Bollo auto: saldo 40,00€ dopo questo pagamento"
-    # Solo buste e una query dalla data saldo del ciclo della busta: niente budget.
+    # Solo buste, una query dalla data saldo del ciclo della busta e la lettura per id della
+    # pagina salvata che la query non restituisce: niente budget.
     assert gateway.calls == [
         ("envelopes", ENV_DB),
         ("query", dt.date(2026, 10, 31), dt.date(2026, 12, 3), False),
+        ("page", SAVED_ID),
     ]
 
 

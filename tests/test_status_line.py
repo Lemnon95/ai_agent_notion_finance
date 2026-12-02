@@ -296,6 +296,13 @@ class FakeGateway:
         self.envelopes = envelopes or []
         self.calls: list[tuple[Any, ...]] = []
         self.threads: list[int] = []
+        # Pagine lette per id dal percorso della busta (review envelope-command).
+        self.pages: dict[str, StoredTx | None] = {}
+
+    def read_transaction(self, page_id: str) -> StoredTx | None:
+        normalized = page_id.replace("-", "").lower()
+        self.calls.append(("page", normalized))
+        return self.pages.get(normalized)
 
     def read_envelopes(self, database_id: str) -> list[Envelope]:
         self.calls.append(("envelopes", database_id))
@@ -880,6 +887,8 @@ def test_service_gives_the_envelope_balance_for_a_payment_linked_to_an_envelope(
     gateway = FakeGateway(OTHER_ROWS, envelopes=[RIFIUTI])
     payment = notion_tx("tassa rifiuti", "60", outcome=["Eating Out"])
 
+    gateway.pages[SAVED_ID] = row(SAVED_ID, "60", NOV, "tassa rifiuti", "Eating Out")
+
     text = load_status_text(
         Factory(gateway), lambda: CFG_ENV, payment, SAVED_URL, today=dt.date(2026, 11, 25)
     )
@@ -891,6 +900,7 @@ def test_service_gives_the_envelope_balance_for_a_payment_linked_to_an_envelope(
     assert gateway.calls == [
         ("envelopes", ENV_DB),
         ("query", dt.date(2026, 10, 31), dt.date(2026, 11, 26), False),
+        ("page", SAVED_ID),
     ]
 
 
