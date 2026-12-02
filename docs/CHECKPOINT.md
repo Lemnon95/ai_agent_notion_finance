@@ -457,6 +457,44 @@ la parte del punto aperto 6 sul ribasamento.
   (date) nel DB `Accantonamenti` (lo fa l'orchestratore principale, su richiesta) e da li ribasare
   con la nuova procedura (sezione "In Attesa Dall'Utente").
 
+## Dopo Phase 1 – Blocco envelope-command
+
+Fatto il 2026-12-02 sul branch `feat/envelope-command` (merge dall'orchestratore principale). Chiude
+il punto aperto 8 salvo la relation `Accantonamento`.
+
+- **`/accantonamenti`**: saldo a oggi di ogni busta in corso (accantonamenti per nome, poi il
+  bankroll; cicli chiusi mai), quota del ciclo, scadenza con importo previsto, stato (scoperta, da
+  ribasare con la riga della procedura). Testo semplice diviso con `split_message`; stesse regole di
+  `/report` (gateway nuovo, `block=False`, `asyncio.to_thread`, testi di errore per motivo); senza
+  `[envelopes]` dice che le buste non sono configurate. Registrato in menu e `/start`.
+- **Saldo a oggi** (decisione): `envelope_report` del motore con fine = oggi, quindi la quota del
+  mese corrente e inclusa dal primo giorno come nel report del mese; contano i movimenti fino a oggi
+  (unica differenza dal report del mese corrente: righe datate dopo oggi). Dettagli nel design,
+  sezione "Comando /accantonamenti E Saldo Nella Riga Di Stato".
+- **Riga di stato** dopo un pagamento collegato a una busta: `✉️ <busta>: saldo X€ dopo questo
+  pagamento` (+ avviso se scoperta), al posto del silenzio; solo per cicli in corso oggi; una query
+  dalla data saldo del ciclo, niente budget; stesse garanzie di `status-speed` (cache, spese
+  recenti, `/annulla`, silenzio con righe non risolte o non valide nella finestra).
+- File: `app/envelope_service.py`, `app/envelope_text.py`, `app/status_line_service.py`,
+  `app/telegram_bot.py`, `current_cycles`/`envelope_report` in `app/analysis/envelopes.py`. Test:
+  `tests/test_envelope_command.py` (53 test); in `tests/test_status_line.py` il test "nessuno stato
+  per un pagamento di busta" ora si aspetta il saldo (regola cambiata).
+- Verifica reale in sola lettura (2026-12-02): saldi, stati e quote di `/accantonamenti` calcolati in
+  memoria **identici** alla sezione "Buste:" del report di dicembre 2026 per tutte le 5 buste in
+  corso; un messaggio; circa 3 s. Riga di stato di un pagamento inventato da 1 € in memoria: saldo =
+  saldo a oggi − 1 €, circa 2,5 s a cache fredda e 0,4 s a cache calda.
+- Worker DeepSeek: 1 run, 44 passi, circa 0,037 $, nessun test toccato; piccole correzioni
+  dall'orchestratore (relation vuote, parole degli stati riusate, firma tipizzata dell'handler).
+- Review Codex: **interrotta** dal limite d'uso dell'abbonamento Codex dopo pochi minuti, senza
+  rapporto. Dall'unico messaggio intermedio (stato modificato a mano in Notion) corretti,
+  test prima: nessuna riga se la versione Notion della pagina non e piu un pagamento in uscita
+  della busta (poker, rettifica, entrata) e solo per cicli in corso oggi (anche con chiusura futura).
+  **Da rifare** quando il limite si azzera (brief pronto in `.tmp/review-envelope-command.md`).
+- Rischi residui: come la riga delle regole, la cache puo usare per al massimo 10 minuti buste
+  vecchie; la riga di stato della busta tace se c'e una riga non valida o non risolta in tutto il
+  ciclo della busta (non solo nel mese).
+- **Per l'utente**: dopo il merge **riavviare il bot** (nuovo comando nel menu).
+
 ## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
 
 Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra. Verificati sul codice dalla
@@ -487,16 +525,17 @@ review Codex della documentazione del 2026-12-01.
 7. ~~Minori~~: **chiusi** (`report-integrity` per la busta malformata; `status-speed` per i valori
    del TOML, il client HTTP del report e `undone_urls`). Il JSON di `month_check` con le chiavi delle
    buste sempre presenti resta cosi per decisione (schema stabile).
-8. **Rinviati dal design**: saldo della busta nella riga di stato dopo un pagamento collegato,
-   comando `/accantonamenti`, relation `Accantonamento` compilata dall'LLM.
+8. **Rinviati dal design**: ~~saldo della busta nella riga di stato dopo un pagamento collegato,
+   comando `/accantonamenti`~~ (**chiusi** dal blocco `envelope-command`); resta rinviata **solo**
+   la relation `Accantonamento` compilata dall'LLM.
 9. **Dati**: una riga di interessi di ottobre 2026 non registrata (buco accettato: tocca il
    risparmio di ottobre e il progressivo annuale da ottobre); 2 righe del 2023 restano non
    etichettate per scelta dell'utente. Dettagli nel file locale.
 
 ## Prossimi Passi Possibili
 
-- Merge di `feat/envelope-cycles` dopo la verifica dell'orchestratore principale, poi creazione
-  della property `Chiusa il` (date) nel DB `Accantonamenti`.
+- Review Codex di `envelope-command` (interrotta dal limite d'uso), poi merge di
+  `feat/envelope-command` dopo la verifica dell'orchestratore principale.
 - Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
   `Subscriptions` e notifiche programmate con deduplica.
 - Domande aperte del design (rimborsi, storage per Phase 2–3, schema del DB `Subscriptions`).
