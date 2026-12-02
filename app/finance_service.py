@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -63,6 +64,20 @@ class ProcessResult:
     parser: Literal["rules", "llm"]
     duplicate: bool = False
     plan_kind: Literal["single", "transfer"] = "single"
+    incomplete: bool = False
+
+
+class TransferRolledBackError(Exception):
+    """Trasferimento fallito: le pagine gia create sono state archiviate."""
+
+
+class TransferIncompleteError(Exception):
+    """Trasferimento incompleto: alcune pagine sono rimaste e vanno cancellate a mano."""
+
+    def __init__(self, leftover: list[SavedTransaction], *, repeated: bool = False) -> None:
+        super().__init__("transfer incomplete")
+        self.leftover = leftover
+        self.repeated = repeated
 
 
 class FinanceService:
@@ -137,6 +152,12 @@ class FinanceService:
         key = make_plan_key(chat_id, plan)
         cached = self.idempotency.get(key)
         if cached:
+            if cached.incomplete:
+                # Il piano e rimasto a meta: non riscrivo nulla, /annulla deve puntare alle pagine
+                # rimaste (anche se nel frattempo la chat ha salvato altro).
+                self._last_saved[chat_id] = (key, cached)
+                log_event(log, "transfer_incomplete", count=len(cached.saved), repeated=True)
+                raise TransferIncompleteError(cached.saved, repeated=True)
             log_event(log, "duplicate_transaction_skipped", parser=parser, count=len(plan))
             return ProcessResult(
                 saved=cached.saved,
@@ -146,19 +167,53 @@ class FinanceService:
             )
 
         log_event(log, "transaction_plan_ready", parser=parser, kind=plan_kind, count=len(plan))
-        saved = [
-            SavedTransaction(
-                tx=tx,
-                url=await asyncio.to_thread(self.gateway.save_transaction, tx),
-                kind="income" if tx.income_categories else "outcome",
+        saved: list[SavedTransaction] = []
+        try:
+            for tx in plan:
+                url = await asyncio.to_thread(self.gateway.save_transaction, tx)
+                saved.append(
+                    SavedTransaction(
+                        tx=tx,
+                        url=url,
+                        kind="income" if tx.income_categories else "outcome",
+                    )
+                )
+        except Exception as exc:
+            if not saved:
+                raise
+            leftover = await self._roll_back(saved)
+            if not leftover:
+                log_event(log, "transfer_rolled_back", count=len(saved))
+                raise TransferRolledBackError() from exc
+            log_event(log, "transfer_incomplete", count=len(leftover), repeated=False)
+            result = ProcessResult(
+                saved=leftover,
+                parser=parser,
+                plan_kind=plan_kind,
+                incomplete=True,
             )
-            for tx in plan
-        ]
+            # Nessuna scadenza: finche le pagine restano, lo stesso piano non va riscritto.
+            self.idempotency.set(key, result, ttl_seconds=math.inf)
+            self._last_saved[chat_id] = (key, result)
+            raise TransferIncompleteError(leftover) from exc
+
         result = ProcessResult(saved=saved, parser=parser, plan_kind=plan_kind)
         self.idempotency.set(key, result)
         self._last_saved[chat_id] = (key, result)
         log_event(log, "transaction_saved", parser=parser, kind=plan_kind, count=len(saved))
         return result
+
+    async def _roll_back(self, saved: list[SavedTransaction]) -> list[SavedTransaction]:
+        """Archivia in ordine inverso le pagine del piano, restituendo le rimaste."""
+        leftover: list[SavedTransaction] = []
+        for entry in reversed(saved):
+            try:
+                await asyncio.to_thread(self.gateway.archive_page, entry.url)
+            except Exception as exc:
+                log_event(log, "transfer_archive_failed", error=type(exc).__name__)
+                leftover.append(entry)
+        leftover.reverse()
+        return leftover
 
     async def undo_last(self, chat_id: int | None) -> list[SavedTransaction]:
         """Sposta nel cestino di Notion l'ultima registrazione della chat (una sola volta)."""

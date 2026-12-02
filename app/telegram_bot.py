@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from telegram import BotCommand, Message, Update
+from telegram import BotCommand, Message, MessageEntity, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
@@ -28,7 +28,13 @@ from .budget_text import (
     split_message,
 )
 from .finance_rules import load_finance_rules
-from .finance_service import FinanceService, ProcessResult, SavedTransaction
+from .finance_service import (
+    FinanceService,
+    ProcessResult,
+    SavedTransaction,
+    TransferIncompleteError,
+    TransferRolledBackError,
+)
 from .month_report_service import ReportGateway, load_month_report
 from .notion_gateway import NotionGateway
 from .report_text import render_month_report
@@ -66,6 +72,15 @@ RULES_INVALID_TEXT = (
 )
 
 REPORT_ERROR_TEXT = "❔ Non sono riuscito a calcolare lo stato del mese: riprova più tardi."
+
+TRANSFER_ROLLED_BACK_TEXT = (
+    "❌ Non sono riuscito a salvare il trasferimento: non ho salvato niente, riprova."
+)
+
+EDITED_MESSAGE_TEXT = (
+    "ℹ️ Ho visto la modifica, ma non cambio le spese già salvate. Per correggere usa /annulla e "
+    "riscrivi la spesa."
+)
 
 UNAUTHORIZED_TEXT = "🔒 Questo bot è privato: risponde solo al suo proprietario, in chat privata."
 
@@ -312,6 +327,21 @@ async def cmd_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 def _user_error_message(e: Exception) -> str:
     """Traduce un'eccezione del servizio nel messaggio Telegram per l'utente."""
+    if isinstance(e, TransferRolledBackError):
+        return TRANSFER_ROLLED_BACK_TEXT
+    if isinstance(e, TransferIncompleteError):
+        urls = "\n".join(saved.url for saved in e.leftover)
+        if e.repeated:
+            return (
+                "⚠️ Questo trasferimento è incompleto: non lo salvo di nuovo per non creare "
+                "doppioni. Cancella a mano in Notion (o usa /annulla) queste pagine, poi "
+                f"riscrivilo:\n{urls}"
+            )
+        return (
+            "⚠️ Non sono riuscito a salvare il trasferimento e nemmeno a cancellare la parte "
+            "già salvata. Cancellala a mano in Notion (o usa subito /annulla) prima di "
+            f"riscriverlo:\n{urls}"
+        )
     emsg = str(e)
     if "missing direction" in emsg:
         return (
@@ -343,7 +373,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     except Exception as e:
         log.exception("Errore durante l'elaborazione del messaggio: %s", e)
-        await msg.reply_text(_user_error_message(e))
+        # Testo semplice: i messaggi di errore possono contenere URL con "_" non escapati.
+        await msg.reply_text(_user_error_message(e), parse_mode=None)
         return
 
     # Da qui in poi la pagina Notion e gia stata creata: non mandare messaggi di fallimento
@@ -361,6 +392,30 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     _schedule_status_line(update, context, result)
     await _maybe_send_model_warning(update, context, service)
+
+
+def _is_command_message(update: Update, msg: Message) -> bool:
+    """True se il messaggio e un comando (entity ``bot_command`` all'inizio, o filtro PTB)."""
+    if any(
+        entity.type == MessageEntity.BOT_COMMAND and entity.offset == 0
+        for entity in (msg.entities or [])
+    ):
+        return True
+    return bool(filters.COMMAND.check_update(update))
+
+
+async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Un messaggio modificato non salva nulla e non fa ripartire i comandi."""
+    msg = update.edited_message
+    if msg is None:
+        return
+    try:
+        if msg.text and not _is_command_message(update, msg):
+            await msg.reply_text(EDITED_MESSAGE_TEXT, do_quote=True)
+    except Exception as exc:
+        log.warning("Risposta al messaggio modificato non inviata: %s", type(exc).__name__)
+    # CommandHandler e handle_text accettano anche i messaggi modificati: ferma tutto il gruppo 0.
+    raise ApplicationHandlerStop
 
 
 def _schedule_status_line(
@@ -543,6 +598,9 @@ def build_application(
         )
     # block=True esplicito: con block=False il rifiuto non fermerebbe i gruppi successivi.
     app.add_handler(TypeHandler(Update, access_guard, block=True), group=-1)
+    # Primo del gruppo 0: i messaggi modificati non devono arrivare a comandi o handle_text, che
+    # accettano anche gli update di modifica.
+    app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, handle_edited_message))
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("annulla", cmd_annulla))
     app.add_handler(CommandHandler("budget", cmd_budget, block=False))

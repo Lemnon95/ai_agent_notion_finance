@@ -29,11 +29,13 @@ class IdempotencyStore[T]:
             return None
         return record.value
 
-    def set(self, key: str, value: T) -> None:
+    def set(self, key: str, value: T, *, ttl_seconds: float | None = None) -> None:
+        """Salva un valore; ``ttl_seconds`` sovrascrive il TTL del negozio (``math.inf`` = mai)."""
         self._purge_expired()
+        ttl = self.ttl_seconds if ttl_seconds is None else ttl_seconds
         self._records[key] = IdempotencyRecord(
             value=value,
-            expires_at=time.monotonic() + self.ttl_seconds,
+            expires_at=time.monotonic() + ttl,
         )
 
     def delete(self, key: str) -> None:
