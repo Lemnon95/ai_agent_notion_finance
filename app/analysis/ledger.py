@@ -241,9 +241,9 @@ def _pairable(out_entry: LedgerEntry, in_entry: LedgerEntry, config: LedgerConfi
     return bool(_transfer_categories(out_tx, config) & _transfer_categories(in_tx, config))
 
 
-# Oltre questo numero di entrate (e di uscite) in una componente, la ricerca esatta puo
-# diventare troppo costosa: si usa un abbinamento greedy deterministico.
-_EXACT_LIMIT = 12
+# Oltre questo numero di entrate (o di uscite) in una componente la ricerca esatta diventa lenta
+# (circa 0,1 s a 10x10, 0,7 s a 12x12): si usa il migliore di due greedy deterministici.
+_EXACT_LIMIT = 10
 
 # Risultato della ricerca esatta di una componente: (-righe nel periodo, -righe abbinate,
 # distanza totale, scelta di ogni uscita come indice di entrata oppure ``in_count``).
@@ -327,6 +327,38 @@ def _exact_component(
     ]
 
 
+def _ordered_greedy_component(
+    out_positions: list[int],
+    in_positions: list[int],
+    entries: list[LedgerEntry],
+    config: LedgerConfig,
+) -> list[tuple[int, int]]:
+    """Abbinamento in ordine (data, page_id): ogni uscita prende la prima entrata possibile."""
+    used: set[int] = set()
+    pairs: list[tuple[int, int]] = []
+    for out_pos in out_positions:
+        for in_pos in in_positions:
+            if in_pos not in used and _pairable(entries[out_pos], entries[in_pos], config):
+                used.add(in_pos)
+                pairs.append((out_pos, in_pos))
+                break
+    return pairs
+
+
+def _pairs_score(
+    pairs: list[tuple[int, int]],
+    entries: list[LedgerEntry],
+    period: tuple[dt.date, dt.date] | None,
+) -> tuple[int, int, int]:
+    """Priorita della ricerca esatta (piu piccolo e meglio): periodo, coppie, distanza."""
+    in_period = sum(
+        int(_in_period(entries[out_pos].tx, period)) + int(_in_period(entries[in_pos].tx, period))
+        for out_pos, in_pos in pairs
+    )
+    distance = sum(_pair_distance(entries[out_pos], entries[in_pos]) for out_pos, in_pos in pairs)
+    return (-in_period, -len(pairs), distance)
+
+
 def _greedy_component(
     out_positions: list[int],
     in_positions: list[int],
@@ -400,41 +432,70 @@ def _transfer_pairs(
         if len(component_outs) <= _EXACT_LIMIT and len(component_ins) <= _EXACT_LIMIT:
             pairs = _exact_component(component_outs, component_ins, entries, config, period)
         else:
-            pairs = _greedy_component(component_outs, component_ins, entries, config)
+            # Componente enorme (non realistica): due greedy e si tiene il migliore con le stesse
+            # priorita della ricerca esatta. Il primo e l'abbinamento usato prima di questo blocco,
+            # quindi il risultato non e mai peggiore di allora.
+            candidates = [
+                _ordered_greedy_component(component_outs, component_ins, entries, config),
+                _greedy_component(component_outs, component_ins, entries, config),
+            ]
+            pairs = min(candidates, key=lambda found: _pairs_score(found, entries, period))
         for out_pos, in_pos in pairs:
             matched.add(out_pos)
             matched.add(in_pos)
     return matched
 
 
+def _jolly_side(tx: StoredTx) -> Direction | None:
+    """
+    Lato che una riga "jolly" puo rappresentare, oppure ``None``.
+
+    Jolly = riga con una relation di categoria non risolta e nessuna categoria (risolta o no)
+    sull'altro lato: solo ``Income`` non risolto puo essere solo un'entrata, solo ``Outcome`` non
+    risolto solo un'uscita.
+    """
+    unresolved_out = bool(tx.unresolved_relations.get("Outcome"))
+    unresolved_in = bool(tx.unresolved_relations.get("Income"))
+    if unresolved_in and not unresolved_out and not tx.outcome_categories:
+        return "in"
+    if unresolved_out and not unresolved_in and not tx.income_categories:
+        return "out"
+    return None
+
+
 def _jolly_covered(
     entries: list[LedgerEntry],
     transfer_positions: list[int],
     matched: set[int],
+    period: tuple[dt.date, dt.date] | None = None,
 ) -> set[int]:
     """
-    Gambe senza coppia coperte da una riga "jolly" (relation Outcome o Income non risolta).
+    Gambe senza coppia coperte da una riga "jolly" (categoria non risolta sul lato opposto).
 
-    Una riga jolly ha lo stesso importo, data a distanza <= 1 giorno e non e gia abbinata come
-    trasferimento. Ogni jolly copre una sola gamba: si sceglie quello con la data piu vicina, poi
-    per ordine (data, page_id). Le gambe sono esaminate nell'ordine del ledger.
+    Il jolly ha stesso importo, data a distanza <= 1 giorno, lato opposto compatibile
+    (``_jolly_side``) e non e una gamba di trasferimento: ogni riga e assegnata una volta sola, o
+    come gamba o come jolly. Le gambe del periodo scelgono per prime (poi per data e ``page_id``);
+    ogni jolly copre una sola gamba, il piu vicino per data, poi per data e ``page_id``.
     """
     unpaired = [pos for pos in transfer_positions if pos not in matched]
+    unpaired.sort(key=lambda pos: (not _in_period(entries[pos].tx, period), pos))
+    jollies = [
+        pos
+        for pos, entry in enumerate(entries)
+        if entry.type != "transfer" and _jolly_side(entry.tx) is not None
+    ]
     used_jolly: set[int] = set()
     covered: set[int] = set()
     for leg_pos in unpaired:
-        leg = entries[leg_pos].tx
+        leg_entry = entries[leg_pos]
+        leg = leg_entry.tx
         if leg.amount is None or leg.date is None:
             continue
+        opposite: Direction = "in" if leg_entry.direction == "out" else "out"
         candidates: list[tuple[int, dt.date, str, int]] = []
-        for pos, entry in enumerate(entries):
-            if pos == leg_pos or pos in matched or pos in used_jolly:
-                continue
-            jolly = entry.tx
-            if not (
-                jolly.unresolved_relations.get("Outcome")
-                or jolly.unresolved_relations.get("Income")
-            ):
+        for pos in jollies:
+            jolly = entries[pos].tx
+            if pos in used_jolly or _jolly_side(jolly) != opposite:
                 continue
             if jolly.amount is None or jolly.amount != leg.amount or jolly.date is None:
                 continue
@@ -461,7 +522,7 @@ def _one_leg_positions(
         if entry.type == "transfer" and entry.direction in ("out", "in")
     ]
     matched = _transfer_pairs(entries, config, period)
-    covered = _jolly_covered(entries, transfer_positions, matched)
+    covered = _jolly_covered(entries, transfer_positions, matched, period)
     return frozenset(pos for pos in transfer_positions if pos not in matched and pos not in covered)
 
 

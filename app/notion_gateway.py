@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any, cast
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from notion_client import Client
@@ -487,8 +487,9 @@ class NotionGateway:
             raise InvalidDataError(
                 f"Property '{prop_name}' con data malformata nella busta '{name}'"
             )
+        time_zone = date_obj.get("time_zone") if isinstance(date_obj, dict) else None
         try:
-            return self._parse_notion_date(start)
+            return self._parse_notion_date(start, time_zone if isinstance(time_zone, str) else None)
         except ValueError as exc:
             raise InvalidDataError(
                 f"Property '{prop_name}' con data malformata nella busta '{name}'"
@@ -514,14 +515,35 @@ class NotionGateway:
     # ---------- READ TRANSACTIONS (sola lettura) ----------
 
     @staticmethod
-    def _parse_notion_date(raw: str) -> dt.date:
-        """Data Notion -> data locale Europe/Rome (le date con orario e fuso vengono convertite)."""
+    def _parse_notion_date(raw: str, time_zone: str | None = None) -> dt.date:
+        """
+        Data Notion -> data locale Europe/Rome (le date con orario e fuso vengono convertite).
+
+        ``time_zone`` e il fuso dell'oggetto ``Date`` di Notion: vale per un orario senza offset
+        (con l'offset decide l'offset). Un fuso sconosciuto e un dato non valido.
+        """
         if len(raw) == 10:
             return dt.date.fromisoformat(raw)
         moment = dt.datetime.fromisoformat(raw)
+        if moment.tzinfo is None and time_zone:
+            try:
+                moment = moment.replace(tzinfo=ZoneInfo(time_zone))
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise InvalidDataError("data con fuso orario non riconosciuto in Notion") from exc
         if moment.tzinfo is not None:
             moment = moment.astimezone(LOCAL_TZ)
         return moment.date()
+
+    @classmethod
+    def _local_date(cls, date_obj: object) -> dt.date | None:
+        """Data locale dell'intero oggetto ``Date`` di Notion (``start`` e ``time_zone``)."""
+        if not isinstance(date_obj, dict):
+            return None
+        start = date_obj.get("start")
+        if not isinstance(start, str) or not start:
+            return None
+        time_zone = date_obj.get("time_zone")
+        return cls._parse_notion_date(start, time_zone if isinstance(time_zone, str) else None)
 
     @classmethod
     def _page_in_period(
@@ -529,13 +551,10 @@ class NotionGateway:
     ) -> bool:
         """Vero se la data locale e tra ``start`` ed ``end`` (senza data: se richiesta)."""
         props = cast(dict[str, Any], page.get("properties", {}))
-        date_obj = cast(
-            dict[str, Any] | None, cast(dict[str, Any], props.get("Date") or {}).get("date")
-        )
-        raw = cast(str | None, (date_obj or {}).get("start"))
-        if not raw:
+        date = cls._local_date(cast(dict[str, Any], props.get("Date") or {}).get("date"))
+        if date is None:
             return include_undated
-        return start <= cls._parse_notion_date(raw) <= end
+        return start <= date <= end
 
     def _resolve_titles(self, db_id: str, ids: list[str]) -> tuple[list[str], list[str]]:
         """Risolve gli id con i titoli gia in cache, senza toccare Notion."""
@@ -579,11 +598,7 @@ class NotionGateway:
             else None
         )
 
-        date_obj = cast(
-            dict[str, Any] | None, cast(dict[str, Any], props.get("Date") or {}).get("date")
-        )
-        start = cast(str | None, (date_obj or {}).get("start"))
-        date = self._parse_notion_date(start) if start else None
+        date = self._local_date(cast(dict[str, Any], props.get("Date") or {}).get("date"))
 
         resolved: dict[str, list[str]] = {}
         unresolved: dict[str, tuple[str, ...]] = {}
@@ -883,6 +898,10 @@ class NotionGateway:
                 list[dict[str, Any]],
                 cast(dict[str, Any], props.get(prop_name) or {}).get("relation") or [],
             )
+            # Relation troncata: le categorie lette non sono tutte, il confronto con l'anteprima
+            # non basta e la scrittura toglierebbe quelle mancanti.
+            if cast(dict[str, Any], props.get(prop_name) or {}).get("has_more"):
+                raise StalePageError(f"La pagina {page_id} ha la relation {prop_name} troncata")
             ids = [cast(str, r["id"]) for r in rel if r.get("id")]
             titles, missing = self._relation_titles(prop_name, ids)
             if missing:

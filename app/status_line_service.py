@@ -264,6 +264,17 @@ def load_status_text(
         # essere spese delle regole toccate, quindi nessuno stato finche non si correggono.
         if any(classify(other, cfg.ledger, matcher) == "unclassified" for other in rows):
             raise InvalidDataError("movimenti del mese non validi")
+        # Una sola versione della riga, scelta dopo la lettura: se Notion la mostra gia vale quella
+        # (puo essere stata ricategorizzata a mano), per il controllo qui sotto e per il risultato.
+        current = next((other for other in rows if _norm_id(other.page_id) == saved_id), row)
+        touched = touched_rules(
+            current,
+            rules,
+            ledger_config=cfg.ledger,
+            tags=cfg.tags,
+            exclusions=cfg.budget_exclusions,
+            is_sinking=matcher,
+        )
         # Una spesa senza nome non riceve tag: se puo contare in una regola a tag toccata, lo
         # stato non e affidabile finche non le si da un nome (come nel report).
         if any(
@@ -274,7 +285,7 @@ def load_status_text(
         ):
             raise InvalidDataError("movimenti del mese senza nome")
         results = status_results(
-            row,
+            current,
             rows,
             rules,
             ledger_config=cfg.ledger,

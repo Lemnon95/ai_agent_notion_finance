@@ -168,6 +168,8 @@ def undated_line(count: int | None) -> str | None:
     """Righe senza data, mai attribuite al mese; ``None`` se non ce ne sono o non si sa."""
     if not count:
         return None
+    if count == 1:
+        return "1 riga senza data (non attribuita al mese)"
     return f"{count} righe senza data (non attribuite al mese)"
 
 
