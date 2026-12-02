@@ -252,6 +252,29 @@ def normalize_outcome(
     return deduped or None
 
 
+EATING_OUT = "Eating Out and Takeway"
+_FOOD_MACROS = ("Wants", "Needs")
+
+
+def fix_eating_out_macro(
+    outcome: Iterable[str] | None, description: str, allowed: set[str]
+) -> list[str] | None:
+    """
+    Macro coerente per il cibo fuori casa (decisione dell'utente del 2026-12-02): con
+    `Eating Out and Takeway` la macro e `Needs` solo per la mensa (parola intera nel testo),
+    altrimenti `Wants` (bar, macchinette, acqua, snack, pranzi fuori). `Savings` resta com'e;
+    se la macro scelta non e nella tassonomia le categorie non cambiano.
+    """
+    values = _iter_values(outcome)
+    if EATING_OUT not in values or "Savings" in values:
+        return list(values) or None
+    macro = "Needs" if _contains_keyword(_strip_accents_lower(description), "mensa") else "Wants"
+    if macro not in allowed:
+        return list(values)
+    rest = [value for value in values if value not in _FOOD_MACROS]
+    return [macro, *rest]
+
+
 def enforce_xor_categories(
     description: str,
     outcome: Iterable[str] | None,

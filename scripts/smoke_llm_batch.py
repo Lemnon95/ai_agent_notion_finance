@@ -61,7 +61,7 @@ async def run_one(sample: str) -> None:
     try:
         data: dict[str, Any] = await extract_transaction(sample)
         # Stessa normalizzazione/validazione del bot (account predefinito incluso).
-        tx = notion_tx_from_llm(data)
+        tx = notion_tx_from_llm(data, source_text=sample)
         print(f"OK: {sample}")
         print(pretty_tx(tx))
     except Exception as e:

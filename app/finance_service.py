@@ -19,6 +19,7 @@ from .models import ExtractedTx, NotionTx
 from .normalizer import (
     canonical_categories,
     enforce_xor_categories,
+    fix_eating_out_macro,
     normalize_account,
     normalize_outcome,
 )
@@ -334,11 +335,16 @@ class FinanceService:
             log_event(log, "model_shutdown_announced", model=model, shutdown=str(shutdown))
 
     async def _extract_with_llm(self, text: str) -> NotionTx:
-        return notion_tx_from_llm(await extract_transaction(text))
+        return notion_tx_from_llm(await extract_transaction(text), source_text=text)
 
 
-def notion_tx_from_llm(llm_data: dict[str, Any]) -> NotionTx:
-    """Normalizza e valida il JSON dell'LLM (usato dal bot e dagli smoke script)."""
+def notion_tx_from_llm(llm_data: dict[str, Any], source_text: str | None = None) -> NotionTx:
+    """
+    Normalizza e valida il JSON dell'LLM (usato dal bot e dagli smoke script).
+
+    ``source_text`` e il messaggio originale: la macro del cibo fuori casa guarda anche quello, nel
+    caso l'LLM riformuli la descrizione.
+    """
     raw = dict(llm_data)
 
     raw["account"] = normalize_account(
@@ -374,7 +380,11 @@ def notion_tx_from_llm(llm_data: dict[str, Any]) -> NotionTx:
         allowed_outcome=set(taxonomy.outcome_categories),
         allowed_income=set(taxonomy.income_categories),
     )
-    raw["outcome_categories"] = out_fixed
+    raw["outcome_categories"] = fix_eating_out_macro(
+        out_fixed,
+        f"{source_text or ''} {raw.get('description') or ''}",
+        set(taxonomy.outcome_categories),
+    )
     raw["income_categories"] = inc_fixed
 
     ext = ExtractedTx.model_validate(raw)

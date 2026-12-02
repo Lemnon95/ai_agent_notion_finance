@@ -35,7 +35,7 @@ async def main(text: str) -> int:
     print("ALLOWED INCOME:", taxonomy.income_categories)
 
     # 4) Normalizzazione + validazione come nel bot; anteprima payload Notion (non scrive)
-    ntx = notion_tx_from_llm(data)
+    ntx = notion_tx_from_llm(data, source_text=text)
     print("NOTION READY:", ntx.model_dump())
     return 0
 

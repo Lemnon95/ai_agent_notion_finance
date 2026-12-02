@@ -191,6 +191,12 @@ def _build_system_prompt() -> str:
             "'Benzina', 'Car' → MACRO = 'Needs'"
         ),
         (
+            "- Cibo e bevande comprati fuori casa (bar, caffè, macchinette o distributori "
+            "automatici, snack, acqua o bibite comprate fuori, pranzi e cene fuori, anche a "
+            "lavoro) → ['Wants', 'Eating Out and Takeway']. Unica eccezione: la mensa → "
+            "['Needs', 'Eating Out and Takeway']."
+        ),
+        (
             "- Casi di risparmio/spostamenti verso obiettivi: 'Savings', "
             "'Risparmio', 'Salvadanaio Winnies' → "
             "MACRO = 'Savings'"
