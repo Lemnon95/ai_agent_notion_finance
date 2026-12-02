@@ -127,6 +127,12 @@ Claude che ripete questo ciclo (test, worker, review, correzioni) e riporta. Reg
 rapporto: [`suborchestration.md`](suborchestration.md). I passi si lanciano **uno alla volta**
 (toccano gli stessi file); il merge lo fa l'orchestratore principale dopo la sua verifica.
 
+Quando la quota Claude scarseggia, il sotto-orchestratore puo essere Codex Sol 6.2 Medium (CLI
+Linux in WSL), con la review High lanciata dall'orchestratore principale fra due fasi:
+[`codex-suborchestration.md`](codex-suborchestration.md). La review tutta in WSL
+(`scripts/codex_review_wsl.sh`, stessa copia senza file ignorati) e un'alternativa piu veloce a
+`scripts/codex_review.sh` anche per i sotto-agenti Claude.
+
 ## Lezioni Apprese (Phase 1, 2026-11-30/12-01)
 
 - **Costi**: 14 run del worker, circa 0,25 $ in tutto (0,01–0,03 $ per run, 14–42 passi). Il
