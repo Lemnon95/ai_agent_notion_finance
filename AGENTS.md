@@ -48,7 +48,10 @@ Stack principale:
   `scripts/month_check.py`; `app/budget_text.py`: testo di `/budget`, divisione dei messaggi,
   mese di `/report`, riga di stato (`render_status_line`).
 - `app/analysis/status.py` + `app/status_line_service.py`: riga di stato delle regole toccate dopo
-  ogni salvataggio (logica pura e lettura Notion del mese).
+  ogni salvataggio (logica pura e lettura Notion del mese); dopo un pagamento collegato a una busta,
+  il saldo della busta.
+- `app/envelope_service.py` + `app/envelope_text.py`: `/accantonamenti` (saldo a oggi delle buste in
+  corso, stesso motore del report in `app/analysis/envelopes.py`).
 - `app/model_lifecycle.py`: legge `shutdown_date` del modello OpenAI e prepara l'avviso.
 - `docs/notion-schema.md`: schema Notion, property dei DB categorie (`Budget`), categorie con
   significato per il motore (`Poker`, `Apparamento`, legacy `Risparmio`).
@@ -84,7 +87,7 @@ Stack principale:
 11. `TxnView` o il messaggio transfer restituiscono conferma Markdown a Telegram; se l'account
     viene da `DEFAULT_ACCOUNT` (`NotionTx.account_is_default`) la conferma lo segnala.
 
-Comandi Telegram: `/start`, `/annulla`, `/budget`, `/report [AAAA-MM]`. `/annulla` archivia
+Comandi Telegram: `/start`, `/annulla`, `/budget`, `/report [AAAA-MM]`, `/accantonamenti`. `/annulla` archivia
 (cestino Notion) l'ultima registrazione della chat tramite `FinanceService.undo_last()` e rimuove la
 sua chiave di idempotenza; la memoria dell'ultima registrazione e solo in RAM e si perde al riavvio.
 Un messaggio modificato (`edited_message`) non salva mai niente: `handle_edited_message`, primo
@@ -94,6 +97,8 @@ rispondono solo in chat privata agli id in `TELEGRAM_ALLOWED_USER_IDS`, leggono 
 regole a ogni comando (opzionale: senza, rispondono che manca) e aprono un `NotionGateway` nuovo in
 `asyncio.to_thread` tramite `app/month_report_service.py` (`load_month_report`, condiviso con
 `scripts/month_check.py`); testo semplice diviso da `app/budget_text.py` entro i 4096 caratteri.
+`/accantonamenti` segue le stesse regole (gateway nuovo, `block=False`, `asyncio.to_thread`) con
+`load_envelope_overview` di `app/envelope_service.py`.
 
 All'avvio `build_application()` chiama `FinanceService.check_model_shutdown()`: se OpenAI ha
 annunciato lo spegnimento di `LLM_MODEL` entro 60 giorni, il bot lo scrive una volta per chat.

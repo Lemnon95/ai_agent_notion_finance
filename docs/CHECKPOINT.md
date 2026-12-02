@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-02 (blocco `envelope-cycles` su branch, da verificare e mergiare)
+**Ultimo aggiornamento:** 2026-12-02 (blocco `envelope-command` su branch, da verificare e mergiare)
 
 ## Dove Siamo
 
@@ -15,8 +15,9 @@ esistente. **Phase 1 completa al 2026-12-01: passi 1–9 in `main`** (pushati da
 la Phase 2 dipende dalla decisione sull'hosting. Dopo la Phase 1: blocco `allowlist-all` (punto
 aperto 1) e blocco `report-integrity` (punto aperto 2) in `main` locale (non ancora pushati al
 2026-12-02); blocco `transfer-atomic` (punti aperti 1 e 3) e blocco `status-speed` (punti aperti
-4, 5 e 7) in `main` locale; blocco `envelope-cycles` (ribasamento del punto aperto 6) sul branch
-`feat/envelope-cycles`, `make check` verde (982 test), non ancora in `main`.
+4, 5 e 7) in `main` locale; blocco `envelope-cycles` (ribasamento del punto aperto 6) in `main`
+locale (property `Chiusa il` creata in Notion, vuota); blocco `envelope-command` (punto aperto 8)
+sul branch `feat/envelope-command`, `make check` verde (1043 test), non ancora in `main`.
 
 Fatto il 2026-11-30:
 
