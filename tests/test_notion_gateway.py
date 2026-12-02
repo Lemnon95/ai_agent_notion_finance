@@ -882,14 +882,21 @@ def test_taxonomy_and_budgets_refuse_incomplete_pagination(monkeypatch: MonkeyPa
         gateway.read_category_budgets()
 
 
-def test_truncated_relation_makes_the_read_fail(monkeypatch: MonkeyPatch) -> None:
-    # Una relation troncata darebbe conti parziali: meglio un report UNKNOWN.
+def test_truncated_relation_marks_the_row_as_unresolved(monkeypatch: MonkeyPatch) -> None:
+    # Una relation troncata darebbe conti parziali. Prima faceva fallire tutta la lettura, anche
+    # per una riga del giorno di margine (review envelope-command): ora la riga e marcata come non
+    # risolta, cosi nella finestra effettiva il report e incompleto e nel margine e ignorata.
     page = _tx_page("tx-1", "spesa", 10, "2026-11-01", outcome=("out-needs",))
     page["properties"]["Outcome"]["has_more"] = True
-    gateway, _ = _tx_gateway(monkeypatch, [page])
+    other = _tx_page("tx-2", "altra spesa", 5, "2026-11-02", outcome=("out-super",))
+    gateway, _ = _tx_gateway(monkeypatch, [page, other])
 
-    with pytest.raises(RuntimeError, match="troncata"):
-        gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+    rows = gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+    assert [r.page_id for r in rows] == ["tx-1", "tx-2"]
+    assert rows[0].outcome_categories == ("Needs",)
+    assert rows[0].unresolved_relations["Outcome"] == (notion_gateway.TRUNCATED_RELATION,)
+    assert rows[1].unresolved_relations == {}
 
 
 # ---------- buste virtuali (passo 9) ----------

@@ -644,3 +644,38 @@ def test_engine_report_keeps_the_undated_count_when_incomplete() -> None:
     assert report.status == "UNKNOWN"
     assert report.undated_count == 2
     assert "2 righe senza data (non attribuite al mese)" in render_month_report(report)
+
+
+# ---------- 7. relation troncata su una riga del giorno di margine (review envelope-command) ----
+
+
+TRUNCATED: dict[str, tuple[str, ...]] = {"Outcome": ("(relation troncata)",)}
+
+
+def test_truncated_row_tomorrow_does_not_block_the_envelope_balances() -> None:
+    tomorrow = tx("tm", "5", TODAY + dt.timedelta(days=1), "spesa di domani", unresolved=TRUNCATED)
+    gateway = EnvelopeGateway([*MARCH_ROWS, tomorrow], [ENVELOPE])
+
+    overview = load_envelope_overview(lambda: gateway, CFG, today=TODAY)
+
+    assert overview.problem is None
+    assert len(overview.items) == 1
+
+
+def test_truncated_row_in_the_window_makes_the_envelope_balances_incomplete() -> None:
+    today_row = tx("td", "5", TODAY, "spesa di oggi", outcome=("Casa",), unresolved=TRUNCATED)
+    gateway = EnvelopeGateway([*MARCH_ROWS, today_row], [ENVELOPE])
+
+    overview = load_envelope_overview(lambda: gateway, CFG, today=TODAY)
+
+    assert overview.problem is not None
+    assert overview.problem.kind == "incomplete_data"
+    assert [row.page_id for row in overview.problem.rows] == ["td"]
+
+
+def test_truncated_row_on_the_margin_day_does_not_block_the_month() -> None:
+    margin = tx("mg", "5", dt.date(2026, 4, 1), "spesa di aprile", unresolved=TRUNCATED)
+
+    report = month_report([*MARCH_ROWS, margin], month=3, rules=(MONTH_SAVINGS,))
+
+    assert report.status == "OK"
