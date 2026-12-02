@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-02 (blocco `report-edge-cases` su branch, finding Codex corretti, ricontrollo in attesa)
+**Ultimo aggiornamento:** 2026-12-02 (blocco `report-edge-cases` su branch, review e ricontrollo Codex chiusi, da mergiare)
 
 ## Dove Siamo
 
@@ -19,7 +19,7 @@ aperto 1) e blocco `report-integrity` (punto aperto 2) in `main` locale (non anc
 locale (property `Chiusa il` creata in Notion, vuota); blocco `envelope-command` (punto aperto 8)
 sul branch `feat/envelope-command`, `make check` verde (1043 test), non ancora in `main`; blocco
 `report-edge-cases` (punto aperto 6) sul branch `feat/report-edge-cases` (con `main` mergiato),
-`make check` verde (1123 test), finding Codex corretti, ricontrollo in attesa, non ancora in `main`.
+`make check` verde (1142 test), review e ricontrollo Codex chiusi, non ancora in `main`.
 
 Fatto il 2026-11-30:
 
@@ -519,8 +519,8 @@ il punto aperto 8 salvo la relation `Accantonamento`.
 ## Dopo Phase 1 – Blocco report-edge-cases
 
 Fatto il 2026-12-02 sul branch `feat/report-edge-cases` (merge dall'orchestratore principale). Chiude
-il punto aperto 6. Review Codex fatta (4 P1, 1 P2, 1 P3, tutti corretti, vedi sotto); **ricontrollo in
-attesa** (brief in `.tmp/review-report-edge-casesfix.md`, lo lancia l'orchestratore principale).
+il punto aperto 6. Review Codex fatta (4 P1, 1 P2, 1 P3) e ricontrollo fatto (1 P1, 1 P2): tutti
+corretti, vedi sotto. **Review del blocco completa** (niente terzo ricontrollo).
 Dettagli nel design, sezione "Casi Rari Del Report (2026-12-02)".
 
 - **Trasferimenti**: abbinamento deterministico non piu greedy (prima le righe del mese, poi il
@@ -542,16 +542,17 @@ Dettagli nel design, sezione "Casi Rari Del Report (2026-12-02)".
   piu fallire la lettura; la riga e marcata non risolta (dati incompleti nella finestra, ignorata
   nel margine), quindi una riga di domani non rende piu `/accantonamenti` irraggiungibile.
 - **Righe senza data**: conteggio anche con report `UNKNOWN` in `/report`, `month_check`, `/budget`.
-- Test: `tests/test_report_edge_cases.py` (46 test) piu 6 in `tests/test_notion_gateway.py`; due
+- Test: `tests/test_report_edge_cases.py` (49 test) piu 19 in `tests/test_notion_gateway.py`; due
   test esistenti aggiornati in commit separati e motivati (filtro dal giorno prima; relation
   troncata non piu errore); dopo il merge di `main` il test di `/accantonamenti` segue la regola di
-  `main` (riga con parola chiave). `make check` verde (1123 test).
+  `main` (riga con parola chiave). `make check` verde (1142 test).
 - Worker DeepSeek: 1 run (ledger e report: 34 passi, circa 0,038 $), nessun test toccato; gateway,
   testi, `/accantonamenti`, riga di stato e helper delle regole dall'orchestratore.
 - Verifica reale in sola lettura (2026-12-02, `--today 2026-12-02`): JSON di `month_check` per
   ottobre, novembre e dicembre 2026 **identico** a quello del codice di `main` letto sugli stessi
   dati a pochi secondi di distanza, sia prima della review (contro `c14783b`, piu `/accantonamenti`
-  in memoria identico) sia dopo le correzioni (contro `161e45d`); worktree temporanei rimossi. Nei
+  in memoria identico) sia dopo le correzioni della review e del ricontrollo (contro `161e45d`);
+  worktree temporanei rimossi. Nei
   dati reali nessun caso raro presente oggi.
 - **Merge di `main`** (correzioni di `envelope-command` fino a `161e45d`): conflitti in
   `app/envelope_service.py` e `app/envelope_text.py` risolti con la versione di `main` (regola gia
@@ -572,11 +573,20 @@ Dettagli nel design, sezione "Casi Rari Del Report (2026-12-02)".
     prima e il greedy per distanza, con le stesse priorita, quindi mai peggio di prima; limite
     abbassato a 10x10 (circa 0,1 s; 12x12 era circa 0,7 s per ledger).
   - P3 "1 riga senza data (non attribuita al mese)".
+- **Ricontrollo Codex** (corretti dall'orchestratore, test prima):
+  - P1 una riga di tipo che precede il trasferimento (poker, rettifica, legacy) con un id non
+    risolto faceva da jolly: ora solo righe `expense`, `income` o `unclassified` possono esserlo.
+  - P2 una data malformata (`start` numerico o non ISO, oggetto senza `start`) diventava una riga
+    senza data e spariva dai totali: ora e "dati non validi"; lo stesso per un `time_zone` vuoto o
+    non testuale quando serve a un orario senza offset, anche nelle date delle buste.
+  - Aggiunti i test permanenti suggeriti: precedenza dell'offset, `time_zone` nullo, date senza
+    orario, query e `read_transaction` concordi sul giorno locale.
 - Rischi residui: con coppie uguali ai bordi l'abbinamento favorisce l'assenza di anomalie nel mese
   (una gamba davvero mancante coperta da una riga uguale del margine resta nascosta); oltre 10x10
   gambe collegate l'abbinamento non e ottimo (mai peggio di prima); una relation troncata nella
   finestra compare come "categoria o conto non riconosciuti"; righe senza nome che toccano solo una
-  regola a tag disattivata restano solo anomalie.
+  regola a tag disattivata restano solo anomalie; una data o un fuso malformati in Notion rendono
+  il report "dati non validi" finche non si correggono.
 - **Per l'utente**: dopo il merge **riavviare il bot**. Possibile effetto visibile: un report
   `UNKNOWN` se in Notion compare una riga non valida da gennaio (con la regola annuale attiva) o nel
   periodo delle buste, oppure una spesa senza nome con regole a tag.
@@ -602,8 +612,7 @@ review Codex della documentazione del 2026-12-01.
 6. ~~Report, casi rari~~: **chiuso** dai blocchi `envelope-cycles` (ribasamento) e
    `report-edge-cases` (abbinamento dei trasferimenti, giorno di margine non risolto, righe non
    valide fuori dal mese, `Name` vuoto, confini UTC, righe senza data con `UNKNOWN`, relation
-   troncata), con i rischi residui elencati nella sezione del blocco; ricontrollo Codex di
-   `report-edge-cases` in attesa.
+   troncata), con i rischi residui elencati nella sezione del blocco; review Codex completa.
 7. ~~Minori~~: **chiusi** (`report-integrity` per la busta malformata; `status-speed` per i valori
    del TOML, il client HTTP del report e `undone_urls`). Il JSON di `month_check` con le chiavi delle
    buste sempre presenti resta cosi per decisione (schema stabile).
@@ -618,8 +627,7 @@ review Codex della documentazione del 2026-12-01.
 
 - Review Codex di `envelope-command` (interrotta dal limite d'uso), poi merge di
   `feat/envelope-command` dopo la verifica dell'orchestratore principale.
-- Ricontrollo Codex di `report-edge-cases` (brief in `.tmp/review-report-edge-casesfix.md`), poi
-  merge di `feat/report-edge-cases`.
+- Merge di `feat/report-edge-cases` dopo la verifica dell'orchestratore principale.
 - Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
   `Subscriptions` e notifiche programmate con deduplica.
 - Domande aperte del design (rimborsi, storage per Phase 2–3, schema del DB `Subscriptions`).

@@ -636,8 +636,10 @@ Blocco `report-edge-cases` (punto aperto 6 del checkpoint, salvo il ribasamento 
 - **Giorno di margine con relation non risolta**: una gamba senza coppia non e "senza
   contropartita" se c'e una riga "jolly" che puo esserne la contropartita: categoria non
   riconosciuta solo sul lato opposto (per un'uscita solo `Income` non risolto, nessuna categoria
-  `Outcome`), stesso importo, data ±1 giorno, non una gamba di trasferimento. Ogni jolly copre una
-  sola gamba; le gambe del mese scelgono per prime (review Codex del blocco). Nel mese quella riga rende comunque il
+  `Outcome`), stesso importo, data ±1 giorno, di tipo `expense`, `income` o `unclassified` (mai un
+  trasferimento ne un tipo che lo precede: poker, rettifica, busta, legacy restano tali qualunque
+  sia la categoria mancante). Ogni jolly copre una sola gamba; le gambe del mese scelgono per prime
+  (review Codex del blocco). Nel mese quella riga rende comunque il
   report `UNKNOWN`; nel giorno di margine non genera piu anomalie sul mese.
 - **Righe non valide fuori dal mese** (importo mancante o non valido, XOR, nessuna categoria): se
   rientrano nel periodo usato da una regola annuale attiva (da gennaio) o da un ciclo di busta
@@ -662,8 +664,10 @@ Blocco `report-edge-cases` (punto aperto 6 del checkpoint, salvo il ribasamento 
   `month_check` e `/budget`, quando e disponibile (non dopo un errore di lettura o del motore).
 - **Confini UTC**: vedi "Righe Senza Data" (query dal giorno prima, confini locali esatti nel
   gateway). La data locale si calcola dall'intero oggetto `Date` di Notion: un orario senza offset
-  usa il suo `time_zone` (fuso sconosciuto = dato non valido), per il filtro, le righe e le date
-  delle buste.
+  usa il suo `time_zone`, per il filtro, le righe (anche lette per id) e le date delle buste.
+  `None` solo per una data assente: una data malformata (non ISO, `start` non testuale, oggetto
+  senza `start`) o un fuso vuoto, non testuale o sconosciuto quando serve sono "dati non validi",
+  mai una riga senza data.
 - **Relation troncata** (finding della review `envelope-command`): prima faceva fallire tutta la
   lettura (`unreachable`), anche per una riga del giorno di margine come domani in
   `/accantonamenti` o nella riga di stato. Ora il gateway scarta prima le righe fuori dal periodo
