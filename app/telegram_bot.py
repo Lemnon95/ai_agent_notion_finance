@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -157,19 +157,28 @@ def _command_parts(
     return split_message(text)
 
 
-BUSINESS_UPDATE_FIELDS = (
+# Update che arrivano da chat condivise con un'altra persona: Telegram Business (la chat
+# dell'utente con un terzo) e modalita guest (il bot citato in una chat fra due persone).
+_SHARED_CHAT_UPDATE_FIELDS = (
     "business_connection",
     "business_message",
     "edited_business_message",
     "deleted_business_messages",
+    "guest_message",
 )
 
+# Gli unici tipi di update gestiti dagli handler del bot: ogni altro tipo si ferma in silenzio.
+_HANDLED_UPDATE_FIELDS = ("message", "edited_message", "callback_query")
 
-def _is_business(update: Update) -> bool:
-    """Vero se l'update arriva da Telegram Business (chat privata condivisa con un terzo)."""
-    if any(getattr(update, field, None) is not None for field in BUSINESS_UPDATE_FIELDS):
-        return True
+# Rifiuti in invio contemporaneamente; oltre il limite si scartano (niente coda infinita).
+MAX_PENDING_REFUSALS = 20
+
+
+def _is_shared_chat(update: Update) -> bool:
+    """Vero se l'update arriva da una chat Business o guest (privata ma condivisa con un terzo)."""
     # I test esistenti passano ``SimpleNamespace`` al posto di ``Update``: sempre ``getattr``.
+    if any(getattr(update, field, None) is not None for field in _SHARED_CHAT_UPDATE_FIELDS):
+        return True
     message = update.effective_message
     return message is not None and bool(getattr(message, "business_connection_id", None))
 
@@ -179,8 +188,8 @@ def _refusal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str | None:
     chat = update.effective_chat
     if chat is None or chat.type != "private":
         return UNAUTHORIZED_TEXT
-    # Una chat Business è privata ma la vede anche l'altro partecipante: nessuna risposta lì.
-    if _is_business(update):
+    # Una chat Business o guest è privata ma la vede anche l'altra persona: nessuna risposta lì.
+    if _is_shared_chat(update):
         return UNAUTHORIZED_TEXT
     allowed = cast(
         frozenset[int], context.application.bot_data.get("allowed_user_ids", frozenset())
@@ -197,35 +206,57 @@ async def access_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     """
     Unico controllo di accesso davanti a tutti gli handler (gruppo ``-1``).
 
-    Ammessi solo gli id di ``TELEGRAM_ALLOWED_USER_IDS``, solo in chat privata e mai in chat
-    Telegram Business. Se l'update è rifiutato solleva sempre ``ApplicationHandlerStop``, anche se
-    il calcolo del rifiuto o l'invio della risposta falliscono: senza di esso python-telegram-bot
-    passerebbe l'update ai gruppi successivi e un handler girerebbe comunque. Nei log entra solo il
-    tipo dell'eccezione, mai il messaggio (può contenere l'URL con il token).
+    Ammessi solo messaggi, messaggi modificati e callback degli id di
+    ``TELEGRAM_ALLOWED_USER_IDS``, solo in chat privata e mai in chat Business o guest. Se
+    l'update è rifiutato solleva sempre ``ApplicationHandlerStop``, anche se il calcolo del rifiuto
+    fallisce: senza di esso python-telegram-bot passerebbe l'update ai gruppi successivi e un
+    handler girerebbe comunque. Il rifiuto parte in un task (la coda non aspetta Telegram): testo
+    solo in chat privata non condivisa, callback chiuse sempre senza testo, altrove silenzio. Nei
+    log entra solo il tipo dell'eccezione, mai il messaggio (può contenere l'URL con il token).
     """
+    query = update.callback_query
+    reply_to: Message | None = None
     try:
-        refusal = _refusal(update, context)
+        handled = any(getattr(update, f, None) is not None for f in _HANDLED_UPDATE_FIELDS)
+        refusal = _refusal(update, context) if handled else UNAUTHORIZED_TEXT
+        chat = update.effective_chat
+        if handled and query is None and chat is not None and chat.type == "private":
+            reply_to = None if _is_shared_chat(update) else update.effective_message
     except Exception as exc:  # noqa: BLE001 - in caso di errore il bot resta chiuso
         log.warning("Controllo di accesso fallito: %s", type(exc).__name__)
-        refusal = UNAUTHORIZED_TEXT
+        refusal, reply_to = UNAUTHORIZED_TEXT, None
     if refusal is None:
         return
     try:
-        chat = update.effective_chat
-        answerable = chat is not None and chat.type == "private" and not _is_business(update)
-        query = update.callback_query
-        message = update.effective_message
         if query is not None:
-            # In gruppi e chat Business la query va comunque chiusa, ma senza testo.
-            if answerable:
-                await query.answer(text=refusal)
-            else:
-                await query.answer()
-        elif answerable and message is not None:
-            await message.reply_text(refusal)
-    except Exception as exc:  # noqa: BLE001 - un invio fallito non deve sbloccare gli handler
+            _schedule_refusal(context, query.answer)
+        elif reply_to is not None:
+            message, text = reply_to, refusal
+            _schedule_refusal(context, lambda: message.reply_text(text))
+    except Exception as exc:  # noqa: BLE001 - un errore qui non deve sbloccare gli handler
         log.warning("Invio del rifiuto fallito: %s", type(exc).__name__)
     raise ApplicationHandlerStop
+
+
+def _schedule_refusal(
+    context: ContextTypes.DEFAULT_TYPE, send: Callable[[], Awaitable[Any]]
+) -> None:
+    """Invia il rifiuto in un task, al massimo ``MAX_PENDING_REFUSALS`` alla volta."""
+    bot_data = context.application.bot_data
+    pending = cast(int, bot_data.get("pending_refusals", 0))
+    if pending >= MAX_PENDING_REFUSALS:
+        return
+    bot_data["pending_refusals"] = pending + 1
+
+    async def run() -> None:
+        try:
+            await send()
+        except Exception as exc:
+            log.warning("Invio del rifiuto fallito: %s", type(exc).__name__)
+        finally:
+            bot_data["pending_refusals"] = cast(int, bot_data["pending_refusals"]) - 1
+
+    context.application.create_task(run())
 
 
 async def _send(msg: Message, parts: list[str], command: str) -> None:
