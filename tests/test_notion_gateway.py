@@ -6,6 +6,7 @@ import pytest
 from pytest import MonkeyPatch
 
 from app import notion_gateway
+from app.analysis.errors import InvalidDataError
 from app.models import NotionTx
 from app.notion_gateway import NotionGateway
 
@@ -35,8 +36,11 @@ class FakeDatabases:
         self.props = props
         self.pages = pages
         self.queries: list[dict[str, Any]] = []
-        # Schema per database diversi da quello delle transazioni (es. buste).
-        self.schemas: dict[str, dict[str, Any]] = {}
+        # Schema per database diversi da quello delle transazioni (es. buste). Il DB delle
+        # categorie Outcome ha la colonna numerica Budget, come in Notion.
+        self.schemas: dict[str, dict[str, Any]] = {
+            "db-out": {"Name": {"type": "title"}, "Budget": {"type": "number"}}
+        }
         self.retrieved: list[str] = []
 
     def retrieve(self, db_id: str) -> dict[str, Any]:
@@ -750,8 +754,10 @@ def test_read_category_budgets_rejects_ambiguous_duplicates(monkeypatch: MonkeyP
         ],
     )
 
-    with pytest.raises(ValueError, match="Casa"):
+    with pytest.raises(InvalidDataError, match="Casa") as info:
         gateway.read_category_budgets()
+    # Il messaggio puo arrivare all'utente: nessun importo.
+    assert "50" not in str(info.value) and "100" not in str(info.value)
 
 
 @pytest.mark.parametrize("value", [True, float("nan"), float("inf")])
@@ -760,8 +766,9 @@ def test_read_category_budgets_rejects_malformed_numbers(
 ) -> None:
     gateway = _budget_gateway(monkeypatch, [_budget_page("o1", "Casa", value)])
 
-    with pytest.raises(ValueError, match="Casa"):
+    with pytest.raises(InvalidDataError, match="Casa") as info:
         gateway.read_category_budgets()
+    assert repr(value) not in str(info.value)
 
 
 def test_read_category_budgets_rejects_duplicate_with_and_without_budget(
@@ -771,8 +778,40 @@ def test_read_category_budgets_rejects_duplicate_with_and_without_budget(
         monkeypatch, [_budget_page("o1", "Casa", None), _budget_page("o2", "Casa", 100)]
     )
 
-    with pytest.raises(ValueError, match="Casa"):
+    with pytest.raises(InvalidDataError, match="Casa"):
         gateway.read_category_budgets()
+
+
+@pytest.mark.parametrize(
+    "budget_schema",
+    [None, {"type": "formula"}, {"type": "rich_text"}],
+    ids=["missing", "formula", "text"],
+)
+def test_read_category_budgets_requires_a_numeric_budget_column(
+    monkeypatch: MonkeyPatch, budget_schema: dict[str, Any] | None
+) -> None:
+    # Report-integrity: senza la colonna Budget numerica le regole di categoria sparirebbero in
+    # silenzio; e un errore di schema, mai "nessun budget".
+    gateway, client = _gateway(
+        monkeypatch,
+        pages={"db-acc": [], "db-out": [_budget_page("o1", "Casa", ...)], "db-inc": []},
+    )
+    schema: dict[str, Any] = {"Name": {"type": "title"}}
+    if budget_schema is not None:
+        schema["Budget"] = budget_schema
+    client.databases.schemas["db-out"] = schema
+
+    with pytest.raises(InvalidDataError, match="Budget"):
+        gateway.read_category_budgets()
+    assert "db-out" in client.databases.retrieved
+
+
+def test_read_category_budgets_with_the_column_but_no_values_is_empty(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    gateway = _budget_gateway(monkeypatch, [_budget_page("o1", "Casa", None)])
+
+    assert gateway.read_category_budgets() == {}
 
 
 # ---------- paginazione incompleta e relation troncate (review passo 6) ----------
@@ -968,7 +1007,7 @@ def test_read_envelopes_rejects_malformed_rows_naming_the_envelope(
 ) -> None:
     gateway, _ = _env_gateway(monkeypatch, [_env_page("e1", "Busta Strana", **kwargs)])
 
-    with pytest.raises(ValueError, match=message) as exc:
+    with pytest.raises(InvalidDataError, match=message) as exc:
         gateway.read_envelopes(ENV_DB)
     assert "Busta Strana" in str(exc.value)
 
@@ -976,7 +1015,7 @@ def test_read_envelopes_rejects_malformed_rows_naming_the_envelope(
 def test_read_envelopes_rejects_an_active_row_without_name(monkeypatch: MonkeyPatch) -> None:
     gateway, _ = _env_gateway(monkeypatch, [_env_page("e1", "   ")])
 
-    with pytest.raises(ValueError, match="senza nome"):
+    with pytest.raises(InvalidDataError, match="senza nome"):
         gateway.read_envelopes(ENV_DB)
 
 
@@ -985,7 +1024,7 @@ def test_read_envelopes_rejects_missing_properties(monkeypatch: MonkeyPatch) -> 
     del page["properties"]["Saldo iniziale"]
     gateway, _ = _env_gateway(monkeypatch, [page])
 
-    with pytest.raises(ValueError, match="Saldo iniziale"):
+    with pytest.raises(InvalidDataError, match="Saldo iniziale"):
         gateway.read_envelopes(ENV_DB)
 
 
@@ -996,7 +1035,7 @@ def test_read_envelopes_rejects_rows_without_the_active_checkbox(
     del page["properties"]["Attivo"]
     gateway, _ = _env_gateway(monkeypatch, [page])
 
-    with pytest.raises(ValueError, match="Attivo"):
+    with pytest.raises(InvalidDataError, match="Attivo"):
         gateway.read_envelopes(ENV_DB)
 
 
@@ -1009,7 +1048,7 @@ def test_read_envelopes_validates_the_whole_set(monkeypatch: MonkeyPatch) -> Non
         [_env_page("b1", "Gioco Uno", **bankroll), _env_page("b2", "Gioco Due", **bankroll)],
     )
 
-    with pytest.raises(ValueError, match="bankroll"):
+    with pytest.raises(InvalidDataError, match="bankroll"):
         gateway.read_envelopes(ENV_DB)
 
 
@@ -1042,7 +1081,7 @@ def test_read_envelopes_checks_the_database_schema_even_when_empty(
     gateway, client = _env_gateway(monkeypatch, [])
     client.databases.schemas[ENV_DB] = _env_schema(**override)
 
-    with pytest.raises(ValueError, match=prop):
+    with pytest.raises(InvalidDataError, match=prop):
         gateway.read_envelopes(ENV_DB)
 
 
@@ -1058,7 +1097,7 @@ def test_read_envelopes_with_a_valid_empty_database_returns_nothing(
 def test_read_envelopes_rejects_a_non_boolean_active_value(monkeypatch: MonkeyPatch) -> None:
     gateway, _ = _env_gateway(monkeypatch, [_env_page("e1", "Revisione caldaia", attivo=None)])
 
-    with pytest.raises(ValueError, match="Attivo"):
+    with pytest.raises(InvalidDataError, match="Attivo"):
         gateway.read_envelopes(ENV_DB)
 
 
@@ -1069,7 +1108,7 @@ def test_read_envelopes_rejects_keywords_of_the_wrong_type_on_a_row(
     page["properties"]["Parole chiave"] = {"type": "select", "select": {"name": "caldaia"}}
     gateway, _ = _env_gateway(monkeypatch, [page])
 
-    with pytest.raises(ValueError, match="Parole chiave"):
+    with pytest.raises(InvalidDataError, match="Parole chiave"):
         gateway.read_envelopes(ENV_DB)
 
 
@@ -1080,7 +1119,7 @@ def test_read_envelopes_rejects_optional_numbers_of_the_wrong_type_on_a_row(
     page["properties"]["Quota manuale"] = {"type": "rich_text", "rich_text": []}
     gateway, _ = _env_gateway(monkeypatch, [page])
 
-    with pytest.raises(ValueError, match="Quota manuale"):
+    with pytest.raises(InvalidDataError, match="Quota manuale"):
         gateway.read_envelopes(ENV_DB)
 
 
@@ -1100,5 +1139,5 @@ def test_read_envelopes_rejects_malformed_values_of_the_right_type(
     page["properties"][prop] = value
     gateway, _ = _env_gateway(monkeypatch, [page])
 
-    with pytest.raises(ValueError, match=label):
+    with pytest.raises(InvalidDataError, match=label):
         gateway.read_envelopes(ENV_DB)

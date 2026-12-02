@@ -13,6 +13,7 @@ from telegram.ext import CommandHandler
 
 import app.telegram_bot as bot
 from app.analysis.envelopes import Envelope
+from app.analysis.errors import InvalidDataError
 from app.analysis.ledger import LedgerConfig
 from app.analysis.records import StoredTx
 from app.analysis.rules import Rule, RuleFilter
@@ -475,3 +476,23 @@ def test_read_only_commands_do_not_hold_the_update_queue(monkeypatch: pytest.Mon
     # Un /report lento non deve ritardare la registrazione di una spesa inviata subito dopo.
     assert blocking["budget"] is False
     assert blocking["report"] is False
+
+
+# ---------- report-integrity: dati non validi distinti da Notion irraggiungibile ----------
+
+
+class InvalidBudgetsGateway(FakeGateway):
+    def read_category_budgets(self) -> dict[str, Decimal]:
+        raise InvalidDataError(
+            "nel database delle categorie Outcome manca la colonna Budget di tipo numero"
+        )
+
+
+@pytest.mark.parametrize("handler", [bot.cmd_budget, bot.cmd_report])
+def test_invalid_notion_data_is_named_instead_of_unreachable(handler: Any) -> None:
+    message = _run(handler, InvalidBudgetsGateway(BASE_ROWS))
+
+    text = "\n".join(_texts(message))
+    assert "Dati in Notion non validi: nel database delle categorie Outcome manca" in text
+    assert "raggiungibil" not in text
+    assert "Non riesco a leggere" not in text
