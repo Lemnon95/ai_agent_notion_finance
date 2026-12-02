@@ -549,14 +549,18 @@ Blocco `envelope-command`.
   niente budget ne righe senza data. Gateway nuovo a ogni comando (vede subito le modifiche),
   `block=False`, lavoro in `asyncio.to_thread`. Errori con i motivi di "Integrita Del Report":
   Notion non raggiungibile, dati non validi (nome della busta), dati incompleti (righe con relation
-  non risolte dopo la data saldo piu vecchia, elencate), errore di calcolo. Senza `[envelopes]` nel
+  non risolte dopo la data saldo piu vecchia, e righe non valide che possono toccare una busta in
+  corso: parola chiave o `Poker` dopo la data saldo del ciclo; elencate col motivo), errore di
+  calcolo. Senza `[envelopes]` nel
   TOML: messaggio che le buste non sono configurate.
 - **Riga di stato dopo un pagamento**: una spesa salvata che il motore classifica `sinking` produce
   `✉️ <busta>: saldo X€ dopo questo pagamento` (piu "❌ Busta scoperta: il saldo è sotto zero." se
   negativo) invece delle regole. Busta = prima per nome fra quelle collegate (come nel report);
-  ciclo non in corso oggi (chiuso, anche oggi) → nessuna riga; se Notion mostra gia la pagina e non
-  e piu un pagamento in uscita della stessa busta (data, nome, poker, rettifica, entrata) → nessuna
-  riga. Saldo a `max(oggi, data della spesa)` con lo
+  ciclo non in corso oggi (chiuso, anche oggi) → nessuna riga; la versione Notion della pagina
+  (dalla query o, se la query non la mostra, letta per id) deve essere ancora una spesa normale
+  pagata dalla stessa busta (data nel ciclo, nome, niente poker, rettifica, entrata, trasferimento o
+  legacy), altrimenti nessuna riga; pagina cestinata → nessuna riga. Le spese recenti assenti dalla
+  query si leggono per id (cestinate o spostate fuori dal ciclo non contano). Saldo a `max(oggi, data della spesa)` con lo
   stesso calcolo; una query dalla data saldo del ciclo, niente budget; cache, spese recenti,
   versione Notion della riga salvata, silenzio dopo `/annulla` e con righe non risolte o non valide
   nella finestra del ciclo come per la riga delle regole. Entrate (rimborsi) e poker non hanno

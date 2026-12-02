@@ -485,14 +485,33 @@ il punto aperto 8 salvo la relation `Accantonamento`.
   saldo a oggi − 1 €, circa 2,5 s a cache fredda e 0,4 s a cache calda.
 - Worker DeepSeek: 1 run, 44 passi, circa 0,037 $, nessun test toccato; piccole correzioni
   dall'orchestratore (relation vuote, parole degli stati riusate, firma tipizzata dell'handler).
-- Review Codex: **interrotta** dal limite d'uso dell'abbonamento Codex dopo pochi minuti, senza
-  rapporto. Dall'unico messaggio intermedio (stato modificato a mano in Notion) corretti,
-  test prima: nessuna riga se la versione Notion della pagina non e piu un pagamento in uscita
-  della busta (poker, rettifica, entrata) e solo per cicli in corso oggi (anche con chiusura futura).
-  **Da rifare** quando il limite si azzera (brief pronto in `.tmp/review-envelope-command.md`).
+- Review Codex: il primo lancio si e interrotto per il limite d'uso; dal messaggio intermedio
+  (stato modificato a mano in Notion) corretti, test prima: nessuna riga se la versione Notion della
+  pagina non e piu un pagamento in uscita della busta (poker, rettifica, entrata) e solo per cicli
+  in corso oggi (anche con chiusura futura). Review completa dopo il merge: 1 P1, 3 P2, tutti
+  accettati; corretti dall'orchestratore sul branch `fix/envelope-command-review` (test prima),
+  nessun ricontrollo:
+  - **P1** spesa appena salvata o spesa recente assente dalla query per data (data cambiata o
+    cancellata a mano, pagina cestinata) contata con la copia locale: ora la riga di stato della
+    busta la legge per id (`NotionGateway.read_transaction`, mai in cache in
+    `CachedReportGateway`): vale la versione Notion; cestinata o fuori dalla finestra → la spesa
+    salvata non da stato, una recente non conta; senza lettura per id nessuno stato. Verificato in
+    sola lettura su 5 pagine reali: stessa riga della query.
+  - **P2** `/accantonamenti` con una riga non valida (importo mancante o non valido, XOR, senza
+    categoria) che puo toccare una busta in corso (parola chiave dopo la data saldo, o `Poker` per il
+    bankroll) mostrava saldi con ✅: ora "Dati incompleti" con l'elenco e il motivo di ogni riga.
+  - **P2** versione Notion della spesa ricategorizzata in trasferimento o legacy (parola chiave
+    rimasta) dava ancora "dopo questo pagamento": ora serve anche `expense` senza matcher; il saldo
+    usa sempre la precedenza del motore.
+  - **Non corretto qui** il P2 sulla relation troncata nel giorno di margine
+    (`notion_gateway.py`, conversione prima del filtro per data): lo prende il blocco
+    `report-edge-cases`.
 - Rischi residui: come la riga delle regole, la cache puo usare per al massimo 10 minuti buste
   vecchie; la riga di stato della busta tace se c'e una riga non valida o non risolta in tutto il
-  ciclo della busta (non solo nel mese).
+  ciclo della busta (non solo nel mese); la riga di stato della busta fa una lettura per id in piu
+  per la spesa salvata (e per ogni spesa recente) se la query non la mostra ancora. La riga di stato
+  delle regole conserva il rischio gia accettato in `status-speed` (spesa recente spostata o
+  cestinata a mano entro 5 minuti).
 - **Per l'utente**: dopo il merge **riavviare il bot** (nuovo comando nel menu).
 
 ## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
