@@ -13,7 +13,7 @@ from decimal import Context, localcontext
 from .analysis.envelopes import EnvelopeReport
 from .budget_text import MONTHS_IT
 from .envelope_service import EnvelopeItem, EnvelopeOverview
-from .report_text import ENVELOPE_FLAG_WORDS, REBASE_HINT
+from .report_text import CODE_LABELS, ENVELOPE_FLAG_WORDS, REBASE_HINT
 from .ux import fmt_amount_eur, fmt_date
 
 ENVELOPES_NOT_CONFIGURED_TEXT = (
@@ -76,15 +76,23 @@ def _problem_lines(overview: EnvelopeOverview) -> list[str]:
         ]
     if problem.kind == "incomplete_data":
         count = len(problem.rows)
-        noun = "movimento" if count == 1 else "movimenti"
+        one = count == 1
+        noun = "movimento" if one else "movimenti"
+        if all(row.codes == ("unresolved_relations",) for row in problem.rows):
+            what = "con categoria o conto non riconosciuti in Notion"
+        elif one:
+            what = "non valido o non riconosciuto in Notion che può toccare una busta"
+        else:
+            what = "non validi o non riconosciuti in Notion che possono toccare una busta"
         lines = [
-            f"❔ Dati incompleti: {count} {noun} con categoria o conto non riconosciuti in "
-            "Notion. I saldi delle buste sono sconosciuti finché non vengono corretti.",
+            f"❔ Dati incompleti: {count} {noun} {what}. "
+            "I saldi delle buste sono sconosciuti finché non vengono corretti.",
             "Movimenti da correggere in Notion:",
         ]
         for row in problem.rows:
             date_text = "senza data" if row.date is None else fmt_date(row.date)
-            lines.append(f"{date_text} — {row.name}")
+            reasons = ", ".join(CODE_LABELS.get(code, code) for code in row.codes)
+            lines.append(f"{date_text} — {row.name}" + (f" — {reasons}" if reasons else ""))
         return lines
     if problem.kind == "engine_error":
         return ["❔ Errore nel calcolo delle buste: i saldi sono sconosciuti."]

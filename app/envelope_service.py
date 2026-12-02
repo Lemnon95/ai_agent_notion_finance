@@ -11,7 +11,7 @@ messaggio delle eccezioni generiche.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from .analysis.envelopes import (
@@ -22,8 +22,10 @@ from .analysis.envelopes import (
     sinking_matcher,
 )
 from .analysis.errors import InvalidDataError
-from .analysis.ledger import build_ledger
+from .analysis.ledger import build_ledger, classify
+from .analysis.records import StoredTx
 from .analysis.report import AnomalyRow, ReportProblem
+from .analysis.rules import contains_word
 from .finance_rules import FinanceRules
 from .month_report_service import ReportGateway, close_gateway
 
@@ -60,11 +62,12 @@ def load_envelope_overview(
     una volta sola: le buste, poi una query dalla data saldo piu vecchia fra i cicli in corso (il
     giorno della data saldo incluso) fino a domani, cosi ogni saldo ha tutte le righe che lo muovono
     e i trasferimenti a cavallo non si perdono. Niente budget e nessuna riga senza data. Una riga
-    del periodo con relation non risolte rende i saldi sconosciuti (``incomplete_data`` con le righe
-    da correggere); ``InvalidDataError`` durante le letture o il calcolo da ``invalid_data`` con il
-    suo messaggio, le altre eccezioni delle letture ``unreachable`` senza dettaglio e gli altri
-    errori del motore ``engine_error``, mai con il messaggio. In ogni caso ``on_error`` riceve
-    l'eccezione, se fornito, e il gateway si chiude sempre, anche in errore.
+    del periodo con relation non risolte, o non valida e tale da poter toccare una busta in corso,
+    rende i saldi sconosciuti (``incomplete_data`` con le righe da correggere);
+    ``InvalidDataError`` durante le letture o il calcolo da ``invalid_data`` con il suo messaggio,
+    le altre eccezioni delle letture ``unreachable`` senza dettaglio e gli altri errori del motore
+    ``engine_error``, mai con il messaggio. In ogni caso ``on_error`` riceve l'eccezione, se
+    fornito, e il gateway si chiude sempre, anche in errore.
     """
     if cfg.envelopes_database_id is None:
         return EnvelopeOverview(today, configured=False)
@@ -93,20 +96,8 @@ def load_envelope_overview(
         return EnvelopeOverview(today, configured=True, problem=ReportProblem(kind="unreachable"))
     close_gateway(gateway)
 
-    incomplete = [
-        AnomalyRow(
-            page_id=row.page_id,
-            date=row.date,
-            name=row.name,
-            codes=("unresolved_relations",),
-        )
-        for row in read
-        if row.date is not None
-        and first < row.date <= today
-        and any(row.unresolved_relations.values())
-    ]
+    incomplete = _problem_rows(read, cycles, envelopes, cfg, first=first, today=today)
     if incomplete:
-        incomplete.sort(key=lambda item: (item.date or dt.date.min, item.page_id))
         return EnvelopeOverview(
             today,
             configured=True,
@@ -139,3 +130,60 @@ def load_envelope_overview(
             on_error(exc)
         return EnvelopeOverview(today, configured=True, problem=ReportProblem(kind="engine_error"))
     return EnvelopeOverview(today, configured=True, items=items)
+
+
+# Codici che spiegano perche una riga non entra nei conti (etichette in ``report_text``).
+_PROBLEM_CODES = (
+    "missing_amount",
+    "invalid_amount",
+    "xor_violation",
+    "no_category",
+    "unresolved_relations",
+)
+
+
+def _may_touch(row: StoredTx, cycles: Sequence[Envelope], poker_category: str) -> bool:
+    """Vero se una riga non classificabile potrebbe muovere uno dei cicli in corso."""
+    for cycle in cycles:
+        if row.date is None or row.date <= cycle.initial_date:
+            continue
+        if cycle.kind == "bankroll":
+            if poker_category in (row.outcome_categories + row.income_categories):
+                return True
+        elif any(contains_word(row.name, keyword) for keyword in cycle.keywords):
+            return True
+    return False
+
+
+def _problem_rows(
+    read: Sequence[StoredTx],
+    cycles: Sequence[Envelope],
+    envelopes: Sequence[Envelope],
+    cfg: FinanceRules,
+    *,
+    first: dt.date,
+    today: dt.date,
+) -> list[AnomalyRow]:
+    """
+    Righe che rendono i saldi sconosciuti, ordinate per data e ``page_id``.
+
+    Ogni riga del periodo con relation non risolte (potrebbe essere di qualunque busta) e ogni riga
+    non classificabile (importo mancante o non valido, XOR, nessuna categoria) che potrebbe toccare
+    un ciclo in corso: parola chiave di un accantonamento o categoria Poker per il bankroll, con
+    data dopo la data saldo del ciclo. Le altre righe non valide non muovono nessuna busta.
+    """
+    matcher = sinking_matcher(envelopes)
+    found: list[AnomalyRow] = []
+    for row in read:
+        if row.date is None or not first < row.date <= today:
+            continue
+        unresolved = any(row.unresolved_relations.values())
+        invalid = classify(row, cfg.ledger, matcher) == "unclassified" and _may_touch(
+            row, cycles, cfg.ledger.poker_category
+        )
+        if not unresolved and not invalid:
+            continue
+        anomalies = build_ledger([row], cfg.ledger, matcher).entries[0].anomalies
+        codes = tuple(code for code in anomalies if code in _PROBLEM_CODES)
+        found.append(AnomalyRow(page_id=row.page_id, date=row.date, name=row.name, codes=codes))
+    return sorted(found, key=lambda item: (item.date or dt.date.min, item.page_id))

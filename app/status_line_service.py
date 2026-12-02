@@ -12,6 +12,7 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 from collections.abc import Callable, Sequence
+from typing import cast
 from zoneinfo import ZoneInfo
 
 from .analysis.envelopes import (
@@ -91,22 +92,41 @@ def _envelope_payment_text(
         return other.date is not None and cycle.initial_date < other.date <= end
 
     rows = [other for other in read if other.date is not None and other.date <= end]
+    seen = {_norm_id(other.page_id) for other in read}
+    fetch = getattr(gateway, "read_transaction", None)
+
+    def from_notion(page_id: str) -> StoredTx | None:
+        # Pagina assente dalla query per data: Notion puo non mostrarla ancora, oppure la data e
+        # stata cambiata a mano o la pagina cestinata. Vale la versione letta per id; senza una
+        # lettura per id la copia locale non e verificabile.
+        if not callable(fetch):
+            raise InvalidDataError("pagina non verificabile in Notion")
+        fresh = cast(StoredTx | None, fetch(page_id))
+        if fresh is not None and fresh.date is not None and fresh.date <= end:
+            rows.append(fresh)
+            seen.add(_norm_id(page_id))
+        return fresh
+
     saved_id = _norm_id(row.page_id)
     found = next((other for other in read if _norm_id(other.page_id) == saved_id), None)
-    if found is not None:
-        if not in_window(found):
+    if found is None:
+        found = from_notion(row.page_id)
+        if found is None:  # cestinata
             return None
-        read_matches = matching_envelopes(found, envelopes)
-        if not read_matches or read_matches[0].page_id != cycle.page_id:
-            return None
-        # Modificata a mano in Notion non e piu un pagamento (poker, rettifica, entrata): niente
-        # riga "dopo questo pagamento".
-        if classify(found, cfg.ledger, matcher) != "sinking" or not found.outcome_categories:
-            return None
-    else:
-        rows.append(row)
+    if not in_window(found):
+        return None
+    read_matches = matching_envelopes(found, envelopes)
+    if not read_matches or read_matches[0].page_id != cycle.page_id:
+        return None
+    # Modificata a mano in Notion non e piu una spesa pagata dalla busta (trasferimento, legacy,
+    # poker, rettifica, entrata): niente riga "dopo questo pagamento". Il saldo usa comunque la
+    # precedenza del motore.
+    if (
+        classify(found, cfg.ledger) != "expense"
+        or classify(found, cfg.ledger, matcher) != "sinking"
+    ):
+        return None
 
-    seen = {_norm_id(other.page_id) for other in read}
     for recent_tx, recent_url in recent:
         try:
             recent_id = NotionGateway._page_id_from_url(recent_url)
@@ -115,11 +135,9 @@ def _envelope_payment_text(
         normalized = _norm_id(recent_id)
         if normalized == saved_id or normalized in seen:
             continue
-        stored = _stored_from_saved(recent_tx, recent_url, recent_id)
-        if not in_window(stored):
+        if not in_window(_stored_from_saved(recent_tx, recent_url, recent_id)):
             continue
-        rows.append(stored)
-        seen.add(normalized)
+        from_notion(recent_id)
 
     window = [other for other in rows if in_window(other)]
     # Una riga con categoria o conto non riconosciuti potrebbe muovere la busta: saldo sconosciuto.
