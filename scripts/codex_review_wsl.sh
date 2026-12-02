@@ -24,6 +24,8 @@ fi
 
 snap="$root/.tmp/codex-review-$name"
 rm -rf "$snap"
+# Un rapporto di un lancio precedente sembrerebbe nuovo se questo lancio fallisce.
+rm -f "$root/.tmp/review-$name-report.md" "$root/.tmp/review-$name.jsonl" "$root/.tmp/review-$name.err"
 git clone -q --no-hardlinks "$root" "$snap"
 (cd "$root" && git ls-files -m -o --exclude-standard -z |
     xargs -0 -r -I{} sh -c '[ -f "$1" ] && cp --parents "$1" "$2" || true' _ {} "$snap")

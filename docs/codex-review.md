@@ -54,9 +54,14 @@ Problemi gia risolti negli script (non reintrodurli): stdin non chiuso (Codex re
 
 ## Privacy
 
-Codex manda a OpenAI i file che legge. La copia su Windows contiene solo file non ignorati da git,
-quindi `.env`, `docs/private/` e `config/finance_rules.toml` non arrivano mai a Codex. Nel brief
-vietare comunque l'esecuzione di comandi che chiamano Notion, LLM o Telegram reali.
+Codex manda a OpenAI i file che legge. Entrambi i launcher clonano il repository (file tracciati e
+cronologia git), copiano i file modificati o nuovi non ignorati da git e aggiungono il brief da
+`.tmp/`. Restano fuori i file locali ignorati (`.env`, `docs/private/`, `config/finance_rules.toml`,
+il resto di `.tmp/`); arrivano invece tutto cio che e tracciato (anche le fixture con dati derivati
+da righe reali, vedi "Problemi Noti" del checkpoint), la cronologia e cio che si scrive nel brief:
+niente dati personali nel brief. Nel brief vietare comunque l'esecuzione di comandi che chiamano
+Notion, LLM o Telegram reali. Ogni lancio cancella prima rapporto ed eventi dello stesso blocco,
+cosi un rapporto presente e sempre del lancio appena fatto.
 
 ## Modello Di Brief
 

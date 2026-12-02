@@ -99,7 +99,12 @@ DB creato il 2026-11-30 sotto la pagina dei DB transazioni; letto in sola lettur
 reale sta solo nel file locale). Modello e regole di calcolo in
 [`financeguardian-design.md`](financeguardian-design.md#accantonamenti-buste-virtuali).
 
-| Property | Tipo | Obbligatoria | Note |
+Tutte le colonne della tabella devono **esistere** nel DB (il gateway le verifica anche con il DB
+vuoto, `ENVELOPE_PROPS` in `app/notion_gateway.py`), anche quando il **valore** e facoltativo;
+fanno eccezione `Chiusa il` (la colonna puo mancare) e `Quota mensile` (solo visuale, non letta).
+La colonna "Valore obbligatorio" riguarda le righe attive.
+
+| Property | Tipo | Valore obbligatorio | Note |
 |---|---|---|---|
 | `Name` | `title` | si (righe attive) | piu righe con lo stesso nome (senza distinguere maiuscole) solo come cicli senza sovrapposizioni |
 | `Tipo` | `select`: `accantonamento` / `bankroll` | si | al massimo un ciclo `bankroll` in corso, cicli bankroll senza sovrapposizioni |
@@ -119,12 +124,24 @@ Ogni riga attiva e un **ciclo** della busta (dal 2026-12-02, regole in
 transazioni con data dopo `Data saldo iniziale` e, se chiusa, fino a `Chiusa il` inclusa; matura le
 quote fino al mese di chiusura incluso.
 
+Un ciclo e **in corso a oggi** se `Data saldo iniziale` e entro oggi e `Chiusa il` e vuota o
+successiva a oggi (il giorno di chiusura il ciclo vecchio non e piu in corso).
+
 **Ribasare una busta** (es. dopo il pagamento a scadenza, quando il report la segna "da ribasare"):
 1. sulla riga attuale scrivere in `Chiusa il` la data del ribasamento (a fine giornata, dopo aver
    registrato i pagamenti del giorno);
-2. creare una riga nuova con lo stesso `Name`, `Data saldo iniziale` = la stessa data,
-   `Saldo iniziale` = saldo della busta quel giorno (dal report), nuova `Scadenza` e `Importo
-   previsto` (o `Quota manuale`), stesse `Parole chiave`, `Attivo` spuntato.
+2. **dopo** il passo 1, aprire `/report` del mese del ribasamento e leggere il saldo del ciclo
+   vecchio (la riga con 🔒 "chiusa il ..."): e il saldo a fine giornata della chiusura. Non usare il
+   saldo letto **prima** del passo 1 (il report conta fino a fine mese, quindi anche movimenti
+   successivi) ne `/accantonamenti` (dal giorno di chiusura non mostra piu il ciclo vecchio);
+3. creare una riga nuova con lo stesso `Name`, `Data saldo iniziale` = la data di chiusura,
+   `Saldo iniziale` = il saldo del passo 2, nuova `Scadenza` e `Importo previsto` (o `Quota
+   manuale`), stesse `Parole chiave`, `Attivo` spuntato.
+
+Effetto sui report: i mesi **precedenti** a quello di chiusura non cambiano. Il report del mese di
+chiusura mostra due cicli (il vecchio fino alla chiusura, il nuovo dopo) e i movimenti successivi
+alla chiusura passano al ciclo nuovo. La quota del mese di chiusura resta al ciclo vecchio; il nuovo
+matura dal mese dopo.
 
 Per chiudere una busta che non serve piu basta il passo 1. Non usare `Attivo` per chiudere: una riga
 non attiva sparisce anche dai mesi passati.

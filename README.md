@@ -35,7 +35,7 @@ For a clear transfer, the bot can create two rows:
 ## Stack
 
 - Python 3.12
-- python-telegram-bot 21.x
+- python-telegram-bot 22.x
 - Notion API via `notion-client`
 - Pydantic v2
 - LiteLLM for OpenAI/Groq

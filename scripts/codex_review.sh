@@ -18,6 +18,8 @@ win_temp="$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r')"
 snap="$(wslpath "$win_temp")/codex-review-$name"
 
 rm -rf "$snap"
+# Un rapporto di un lancio precedente sembrerebbe nuovo se questo lancio fallisce.
+rm -f "$root/.tmp/review-$name-report.md" "$root/.tmp/review-$name.jsonl"
 git clone -q --no-hardlinks "$root" "$snap"
 # Modifiche non ancora committate: file modificati e nuovi, esclusi gli ignorati.
 (cd "$root" && git ls-files -m -o --exclude-standard -z |

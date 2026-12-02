@@ -158,7 +158,8 @@ Linux in WSL), con la review High lanciata dall'orchestratore principale fra due
 ## Lezioni Apprese (Punti Aperti, 2026-12-02)
 
 - Sette blocchi in sequenza, un sotto-agente Claude ciascuno: 9 run del worker, circa 0,24 $.
-  Ogni review Codex al primo giro ha trovato da 1 a 4 P1, quasi tutti fondati.
+  Le review Codex al primo giro hanno trovato da 0 a 4 P1 (zero solo per `allowlist-all`), quasi
+  tutti fondati.
 - **Limite d'uso di Codex**: se la review non parte, il blocco puo andare in `main` con
   `make check` verde e la review si fa dopo, sull'intervallo di commit; le correzioni si fanno in
   un worktree separato (`git worktree add .tmp/wt-main main`, symlink `.venv` verso quello del

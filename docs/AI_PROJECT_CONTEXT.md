@@ -105,8 +105,9 @@ Responsabile di:
 - creare pagine Notion con `save_transaction()`;
 - leggere le transazioni di un periodo con `query_transactions(start, end)` (sola lettura,
   paginata, ordinata per `Date` e creazione; restituisce `StoredTx` con `Decimal`, date locali
-  `Europe/Rome`, titoli delle relation e id non risolti in `unresolved_relations`). Base del futuro
-  motore FinanceGuardian.
+  `Europe/Rome`, titoli delle relation e id non risolti in `unresolved_relations`). Base del
+  motore FinanceGuardian (`app/analysis/`, Phase 1 completa: report, `/budget`, `/report`,
+  `/accantonamenti`, riga di stato; stato in `docs/CHECKPOINT.md`).
 
 Schema minimo richiesto nel DB principale:
 
@@ -159,7 +160,8 @@ Contratto validato:
 - `NotionTx`: payload applicativo pronto per il gateway.
 - `StoredTx`: dataclass frozen per le righe *lette* da Notion, senza validazione. Campi mancanti:
   `amount`, `date`, `url` = `None`; `name` = stringa vuota; relation = tuple vuote;
-  `unresolved_relations` = dict vuoto. Destinato a `app/analysis/records.py` (passo 4 del piano).
+  `unresolved_relations` = dict vuoto. Definito in `app/analysis/records.py` e riesportato da
+  `app/models.py`.
 
 Regole:
 
@@ -192,8 +194,11 @@ Servizio applicativo:
 - usa l'LLM quando le regole non coprono il testo o quando il mode scarta il risultato;
 - costruisce uno o piu `NotionTx`;
 - applica idempotenza in-memory a TTL;
-- salva su Notion; un trasferimento a piu righe fallito a meta viene annullato (pagine archiviate)
-  o, se l'archiviazione fallisce, bloccato finche non viene sistemato (vedi `docs/CHECKPOINT.md`);
+- salva su Notion; se una scrittura dopo la prima di un trasferimento a piu righe fallisce, tenta
+  di cestinare le pagine gia create; se il cestino fallisce manda i link delle pagine note e blocca
+  la stessa frase finche non viene sistemata. Con un esito incerto (timeout, 5xx) una riga potrebbe
+  esistere senza che il bot ne abbia il link: il messaggio chiede di controllare Notion (rischi
+  residui in `docs/CHECKPOINT.md`);
 - emette log strutturati con `log_event()`.
 
 ### `app/rule_parser.py`

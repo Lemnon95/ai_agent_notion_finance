@@ -16,7 +16,7 @@ una transazione strutturata, valida i dati con Pydantic e crea una pagina nel da
 Stack principale:
 
 - Python 3.12
-- `python-telegram-bot` 21.x, async handlers
+- `python-telegram-bot` 22.x (22.8 nel lockfile), async handlers
 - Notion API via `notion-client`
 - Pydantic v2 e `pydantic-settings`
 - LiteLLM per provider LLM OpenAI/Groq
@@ -160,7 +160,10 @@ Variabili opzionali:
   (`access_guard` in `app/telegram_bot.py`) che ferma l'update con `ApplicationHandlerStop`; passano
   solo `message`, `edited_message` e `callback_query`. Il rifiuto parte in un task (al massimo
   `MAX_PENDING_REFUSALS` alla volta); callback rifiutate chiuse senza testo; in gruppi, canali e
-  chat Business o guest il bot tace. Un nuovo handler non deve stare in un gruppo minore di `-1`.
+  chat Business o guest il bot tace. I nuovi handler vanno in gruppi `>= 0`, mai prima della
+  guardia. Messaggi modificati: nessuna spesa salvata; `/annulla` suggerito solo se il messaggio e
+  l'ultima registrazione annullabile, altrimenti correzione a mano in Notion; comandi e media
+  modificati in silenzio.
 - `DEFAULT_ACCOUNT`: account usato quando il messaggio non ne indica uno (l'LLM restituisce
   `null`). Deve esistere tra gli account Notion, altrimenti il bootstrap fallisce. Se assente, il
   bot chiede di specificare l'account.

@@ -7,7 +7,7 @@ verifica (`make check`, test non toccati dal worker, verifica reale in sola lett
 merge. Vedi anche [`orchestration.md`](orchestration.md).
 
 Sei il sotto-orchestratore di **un solo passo** del progetto FinanceGuardian, nel repository
-`/home/simone/repositories/ai_agent_notion_finance` (WSL). Ti ha lanciato l'orchestratore principale
+`ai_agent_notion_finance` (la cartella del clone in WSL). Ti ha lanciato l'orchestratore principale
 (Claude). Lavori da solo nella cartella: nessun altro scrive mentre lavori tu.
 
 ## Da leggere all'inizio (solo le parti utili)
@@ -67,7 +67,9 @@ Sei il sotto-orchestratore di **un solo passo** del progetto FinanceGuardian, ne
 4. Commit del codice (messaggi in inglese, che indicano se l'ha implementato il worker).
 5. **Review Codex** (il blocco tocca soldi o Notion): brief `.tmp/review-<blocco>.md` dal modello in
    `docs/codex-review.md`, poi in background:
-   `cd /home/simone/repositories/ai_agent_notion_finance && scripts/codex_review.sh <blocco>; echo "exit $?"`
+   `scripts/codex_review_wsl.sh <blocco>; echo "exit $?"` dalla root del repo (CLI Linux, preferito
+   dal 2026-12-02) oppure `scripts/codex_review.sh <blocco>` (copia su disco Windows); scelta in
+   `docs/codex-review.md`
    (dura 5-15 minuti; rapporto in `.tmp/review-<blocco>-report.md`). Valuta ogni finding: d'accordo o
    no, con motivo. Correggi quelli accettati, **test prima**. Un solo ricontrollo Codex
    (`<blocco>fix`) se c'erano P1. Dopo il secondo ciclo **fermati**: niente terzo ricontrollo, chiudi

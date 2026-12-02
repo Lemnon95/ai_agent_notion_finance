@@ -118,7 +118,7 @@ Ogni riga riceve **esattamente un tipo**. Si applica la **prima** regola che cor
 
 | # | Condizione | Tipo | Entra nei totali effettivi? |
 |---|---|---|---|
-| 1 | `Amount` mancante, oppure `Outcome` e `Income` entrambi valorizzati (XOR violato) | `unclassified` | no (anomalia) |
+| 1 | `Amount` mancante o non valido (non finito, <= 0, >= `MAX_AMOUNT` = 1E+30 in `app/analysis/ledger.py`), oppure `Outcome` e `Income` entrambi valorizzati (XOR violato) | `unclassified` | no (anomalia) |
 | 2 | Categoria `Apparamento` (in `Outcome` o `Income`) | `adjustment` | no (totale mostrato a parte) |
 | 3 | Categoria `Poker` | `poker` | no (muove il bankroll) |
 | 4 | Collegata a una busta di accantonamento attiva (parole chiave, data dopo la data saldo; solo con `[envelopes]` nel TOML) | `sinking` | no (muove la busta) |
@@ -441,8 +441,10 @@ tracciato in Notion: il bankroll misura la parte sui conti.
   effettive − somma delle quote maturate nel mese. Esclusi: trasferimenti, righe `poker`, righe `sinking`, legacy.
 - Gli interessi del conto centrale sono entrate effettive e vanno ai liberi.
 - Lo stipendio conta nel mese in cui arriva, per scelta dell'utente.
-- Le riallocazioni (ribasamenti che spostano soldi tra buste e liberi) compaiono in una riga
-  separata del report e non entrano nell'obiettivo.
+- Le riallocazioni (ribasamenti che spostano soldi tra buste e liberi) non entrano nell'obiettivo.
+  **Non implementata** (proposta da decidere): una riga separata del report per le riallocazioni.
+  Oggi il report mostra per ciclo quote, pagamenti, rimborsi e saldi; il risparmio libero usa
+  entrate, spese effettive e quote.
 - **Stock dei liberi** = liquidita reale totale − bankroll − buste. Non si memorizza. Il controllo
   di quadratura e sulla liquidita di **tutti** i conti (non solo quello centrale, per i soldi in
   transito verso i conti di spesa): stock dei liberi ≥ 0 e variazione reale tra due istantanee ≈
@@ -546,8 +548,11 @@ Blocco `envelope-command`.
 - **Saldo a oggi** = `envelope_report` del motore (lo stesso calcolo della sezione "Buste:" del
   report) con fine periodo = oggi: saldo iniziale + quote fino al mese corrente **incluso** (la
   quota del mese conta dal primo giorno, come nel report del mese corrente) + movimenti collegati
-  con data fino a oggi. Unica differenza voluta dal report del mese corrente: le righe datate dopo
-  oggi non contano. Il testo lo dice ("Saldi con la quota di <mese> e i movimenti fino a oggi.").
+  con data fino a oggi. Rispetto alla sezione "Buste:" del report del mese corrente cambiano: le
+  righe datate dopo oggi (non contano), i cicli mostrati (solo quelli in corso oggi, non quelli
+  chiusi nel mese) e i controlli di integrita (sotto: per esempio un pagamento di busta senza
+  importo sospende i saldi di `/accantonamenti`, mentre nel report del mese resta un'anomalia con
+  `OK`). Il testo lo dice ("Saldi con la quota di <mese> e i movimenti fino a oggi.").
 - **Letture**: buste, poi una sola query dalla data saldo piu vecchia dei cicli in corso a domani;
   niente budget ne righe senza data. Gateway nuovo a ogni comando (vede subito le modifiche),
   `block=False`, lavoro in `asyncio.to_thread`. Errori con i motivi di "Integrita Del Report":
@@ -564,7 +569,8 @@ Blocco `envelope-command`.
   pagata dalla stessa busta (data nel ciclo, nome, niente poker, rettifica, entrata, trasferimento o
   legacy), altrimenti nessuna riga; pagina cestinata → nessuna riga. Le spese recenti assenti dalla
   query si leggono per id (cestinate o spostate fuori dal ciclo non contano). Saldo a `max(oggi, data della spesa)` con lo
-  stesso calcolo; una query dalla data saldo del ciclo, niente budget; cache, spese recenti,
+  stesso calcolo: per una spesa retrodatata include anche i movimenti fra la spesa e oggi, quindi e
+  il saldo a oggi, non quello subito dopo la spesa; una query dalla data saldo del ciclo, niente budget; cache, spese recenti,
   versione Notion della riga salvata, silenzio dopo `/annulla` e con righe non risolte o non valide
   nella finestra del ciclo come per la riga delle regole. Entrate (rimborsi) e poker non hanno
   riga di stato.
@@ -582,7 +588,12 @@ anomalie) sono nel file locale non committato [`docs/private/user-finance-contex
 ## Integrita Del Report (2026-12-02)
 
 Regola concordata con l'utente: il report non dice mai `OK` con dati mancanti in silenzio; dice
-chiaramente che i dati sono incompleti e, per una busta, quale busta e quale campo. Meccanismo
+chiaramente che i dati sono incompleti e, per una busta, quale busta e quale campo. **`OK` non vuol
+dire "tutte le righe del mese nei totali"**: le righe del mese non valide (importo mancante o non
+valido, XOR, senza categoria) restano fuori dai totali con report `OK` e compaiono come anomalie
+(`/budget` mostra regole e valori insieme al numero di anomalie); le righe senza data non entrano mai
+nei totali e hanno un conteggio separato. Diventano `UNKNOWN` le righe che possono cambiare il
+risultato senza essere visibili nel mese (sotto). Meccanismo
 scelto (il piu semplice coerente con gli stati esistenti): **un solo stato `UNKNOWN`** del report
 piu il motivo in `MonthReport.problem` (`ReportProblem`: `kind`, `detail`, `rows`; nel JSON di
 `month_check` la chiave `problem`, `null` con dati completi). Con `UNKNOWN` nessun totale e ogni
@@ -591,8 +602,8 @@ regola `UNKNOWN`, come prima.
 | Motivo (`kind`) | Quando | Testo per l'utente |
 |---|---|---|
 | `unreachable` | lettura Notion fallita, paginazione incompleta | "Notion non è raggiungibile" (invariato) |
-| `invalid_data` | `InvalidDataError` (`app/analysis/errors.py`): busta malformata, colonna `Budget` mancante o non numerica in `Outcome`, budget non valido o ambiguo | "Dati in Notion non validi: <dettaglio>" con nome della busta o categoria e della property, mai importi |
-| `incomplete_data` | una riga usata dai conti ha relation non risolte o troncate (dal 2026-12-02), oppure e non valida fuori dal mese o senza nome con una regola a tag (sezione "Casi Rari Del Report") | "Dati incompleti: N movimenti con categoria o conto non riconosciuti in Notion", elenco data e nome in `/report` |
+| `invalid_data` | `InvalidDataError` (`app/analysis/errors.py`): busta malformata, colonna `Budget` mancante o non numerica in `Outcome`, budget non valido o ambiguo, schema delle transazioni, data o fuso malformati | "Dati in Notion non validi: <dettaglio>"; il dettaglio nomina busta o categoria e property quando le conosce, altrimenti e generico (schema, date); mai importi |
+| `incomplete_data` | una riga usata dai conti ha relation non risolte o troncate (dal 2026-12-02), oppure e non valida fuori dal mese o senza nome con una regola a tag (sezione "Casi Rari Del Report") | con sole relation non risolte "Dati incompleti: N movimenti con categoria o conto non riconosciuti in Notion"; negli altri casi "N movimenti da correggere in Notion". `/report` e il CLI testuale elencano data e nome (e il motivo, se non sono solo relation); `/budget` rimanda a `/report`; il JSON ha i riferimenti alle righe senza i codici del problema |
 | `engine_error` | qualunque altra eccezione del motore (es. `page_id` duplicato) | "Errore nel calcolo del report"; nei log solo il tipo |
 
 - **Righe che contano per `incomplete_data`**: quelle del mese; quelle da gennaio se c'e una regola
@@ -610,7 +621,9 @@ regola `UNKNOWN`, come prima.
   riga del mese con relation non risolte o una riga del mese non valida (`unclassified`: importo
   mancante o non valido, XOR, nessuna categoria) → nessuna riga di stato, log col solo tipo.
 - **`/budget`** mostra anche "N righe senza data: dettagli con /report" (il conteggio, come nel
-  report, riguarda tutte le righe senza data, non solo quelle del mese).
+  report, riguarda tutte le righe senza data, non solo quelle del mese). Compare quando il conteggio
+  e disponibile e maggiore di zero, anche con `UNKNOWN`; manca se il motore fallisce
+  (`engine_error`).
 - **Limiti noti della review del 2026-12-02**: chiusi dal blocco `report-edge-cases` (sezione
   "Casi Rari Del Report"). Resta voluto: righe non valide (importo mancante, XOR, senza categoria)
   **del mese** sono anomalie visibili con report `OK`.
@@ -657,6 +670,11 @@ Blocco `report-edge-cases` (punto aperto 6 del checkpoint, salvo il ribasamento 
   se una spesa del mese senza nome puo toccare una regola a tag toccata dalla spesa salvata, nella
   versione di Notion se la mostra gia (scelta una volta dopo la lettura, per il controllo e per il
   risultato).
+  **Limite noto (buste)**: le parole chiave si cercano nel `Name`, quindi una spesa senza nome non
+  si collega mai a una busta. Con importo, data e categoria validi resta una spesa effettiva: il
+  report mensile la conta come spesa ordinaria (con l'anomalia "nome mancante") e `/accantonamenti`
+  mostra il saldo con ✅ senza quel pagamento. Da decidere se un nome mancante debba sospendere il
+  saldo delle buste.
 - **Motivi nel testo**: le righe da correggere mostrano il motivo quando non sono solo relation non
   risolte (stessa frase di prima in quel caso). Il JSON di `month_check` non cambia forma: le righe
   di `problem` restano senza codici.
@@ -679,7 +697,7 @@ Blocco `report-edge-cases` (punto aperto 6 del checkpoint, salvo il ribasamento 
 
 ## Velocita Della Riga Di Stato (2026-12-02)
 
-Blocco `status-speed` (dettagli e misure nel checkpoint). Decisioni:
+Blocco `status-speed` (misure nello storico del checkpoint: `git show e6e24a1:docs/CHECKPOINT.md`). Decisioni:
 
 - **Cache solo per la riga di stato**: gateway (schema e titoli delle relation), budget e buste per
   al massimo 10 minuti (`STATUS_CACHE_TTL_SECONDS`), mai le transazioni del mese. In cambio la riga
@@ -694,7 +712,13 @@ Blocco `status-speed` (dettagli e misure nel checkpoint). Decisioni:
   aggiunge a quelle lette da Notion se mancano (vale la versione di Notion). `/annulla` le toglie;
   nessuna riga di stato parte se una spesa contata e stata annullata, se un `/annulla` e in corso o
   e stato tentato (anche fallito) dopo la programmazione, ne se e stata programmata da piu di 3
-  minuti.
+  minuti. Memoria per chat, al massimo 50 righe per 5 minuti.
+- **Differenza fra le due righe di stato** (limite noto, review della documentazione del
+  2026-12-02): la riga delle **buste** rilegge per id (`read_transaction`) la spesa salvata e le
+  spese recenti assenti dalla query; la riga delle **regole** no. Se la spesa appena salvata (o una
+  recente) manca dalla query del mese perche cestinata, privata della data o spostata oltre il
+  giorno di margine nei secondi del calcolo, la riga delle regole usa la copia locale. Se invece
+  Notion la mostra con una data fuori dal mese o senza data, nessuno stato.
 
 ## Domande Aperte
 
