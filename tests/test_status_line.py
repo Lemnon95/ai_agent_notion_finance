@@ -875,12 +875,23 @@ def test_service_with_envelopes_matches_the_report_for_normal_expenses() -> None
     assert len([call for call in gateway.calls if call[0] == "envelopes"]) == 1
 
 
-def test_service_gives_no_status_for_a_payment_linked_to_an_envelope() -> None:
+def test_service_gives_the_envelope_balance_for_a_payment_linked_to_an_envelope() -> None:
+    # Blocco envelope-command: al posto delle regole, il saldo della busta dopo il pagamento.
     gateway = FakeGateway(OTHER_ROWS, envelopes=[RIFIUTI])
     payment = notion_tx("tassa rifiuti", "60", outcome=["Eating Out"])
 
-    assert load_status_text(Factory(gateway), lambda: CFG_ENV, payment, SAVED_URL) is None
-    assert gateway.calls == [("envelopes", ENV_DB)]
+    text = load_status_text(
+        Factory(gateway), lambda: CFG_ENV, payment, SAVED_URL, today=dt.date(2026, 11, 25)
+    )
+
+    assert text == (
+        "✉️ Tassa rifiuti: saldo -40,00€ dopo questo pagamento\n"
+        "❌ Busta scoperta: il saldo è sotto zero."
+    )
+    assert gateway.calls == [
+        ("envelopes", ENV_DB),
+        ("query", dt.date(2026, 10, 31), dt.date(2026, 11, 26), False),
+    ]
 
 
 def test_service_envelope_errors_give_no_status() -> None:
