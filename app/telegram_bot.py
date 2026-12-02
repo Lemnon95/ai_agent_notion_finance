@@ -135,11 +135,17 @@ async def cmd_annulla(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             _recent_saves(bot_data).remove_urls(undone_urls)
             _last_saved_messages(bot_data).pop(chat_id, None)
     except Exception as e:
+        # Esito incerto: Notion potrebbe aver cestinato lo stesso. Le spese recenti della chat
+        # non entrano piu nei calcoli (forse annullate) e nessuno stato in attesa parte.
+        memory = _recent_saves(bot_data)
+        memory.remove_urls([url for _, url in memory.others(chat_id, exclude_url="")])
         log.exception("Errore durante /annulla: %s", e)
         await msg.reply_text("❌ Non sono riuscito ad annullare. Riprova o controlla su Notion.")
         return
     finally:
         undoing.discard(chat_id)
+        # Ogni tentativo di /annulla, riuscito o no, ferma gli stati programmati prima.
+        bot_data["last_undo_at"] = _clock()
     if not undone:
         await msg.reply_text("ℹ️ Non c'è nessuna registrazione recente da annullare.")
         return
@@ -568,7 +574,8 @@ def _schedule_status_line(
     counted_urls = [saved.url, *(url for _, url in recent)]
 
     def still_valid() -> bool:
-        if chat_id in undoing:
+        # Un /annulla in corso in qualunque chat (stesso database Notion) ferma lo stato.
+        if undoing:
             return False
         if _clock() - scheduled_at > STATUS_MAX_AGE_SECONDS:
             return False
@@ -576,8 +583,9 @@ def _schedule_status_line(
         if any(url in undone for url in counted_urls):
             return False
         # Il calcolo puo aver letto da Notion anche spese salvate dopo questa: un annullamento
-        # avvenuto dopo la programmazione potrebbe riguardarne una, quindi lo stato non parte.
-        return all(at < scheduled_at for at in undone.values())
+        # (anche fallito) avvenuto dopo la programmazione potrebbe riguardarne una: niente stato.
+        last_undo = cast(float | None, bot_data.get("last_undo_at"))
+        return last_undo is None or last_undo < scheduled_at
 
     def open_gateway() -> ReportGateway:
         return cache

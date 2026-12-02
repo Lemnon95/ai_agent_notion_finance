@@ -84,6 +84,8 @@ class NotionGateway:
         # DB i cui titoli sono stati letti durante la query del mese in corso: un id non risolto
         # non fa rileggere un DB gia letto in questa query (al massimo una rilettura per DB).
         self._fresh_title_dbs: set[str] = set()
+        # Vero se una rilettura durante la query ha trovato un titolo cambiato per un id gia noto.
+        self._titles_renamed = False
 
     def close(self) -> None:
         """Chiude il client HTTP di Notion (il gateway non e piu utilizzabile)."""
@@ -522,7 +524,11 @@ class NotionGateway:
         # Un id sconosciuto puo essere una categoria creata dopo la lettura: una sola rilettura per
         # DB e per query (un gateway nuovo ha gia letto i titoli, quindi non rilegge).
         if unresolved and db_id not in self._fresh_title_dbs:
+            before = dict(self._id_title_cache.get(db_id, {}))
             self._list_titles_from_relation(prop_name)
+            after = self._id_title_cache.get(db_id, {})
+            if any(rid in after and after[rid] != title for rid, title in before.items()):
+                self._titles_renamed = True
             titles, unresolved = self._resolve_titles(db_id, ids)
         return titles, unresolved
 
@@ -585,6 +591,7 @@ class NotionGateway:
         if start > end:
             raise ValueError(f"Intervallo non valido: {start} > {end}")
         self._fresh_title_dbs.clear()
+        self._titles_renamed = False
         self._require_tx_schema()
         flt: dict[str, Any] = {
             "and": [
@@ -620,6 +627,13 @@ class NotionGateway:
         # nuovi (nessuna chiamata a Notion: i DB sono gia freschi per questa query).
         if self._fresh_title_dbs:
             out = [self._stored_tx_from_page(page) for page in pages]
+        # Una categoria o un conto rinominati in Notion: budget e titoli letti prima (anche dalla
+        # cache della riga di stato) possono usare il vecchio nome. Niente conti misti: errore di
+        # dati (riga di stato muta, cache scartata); al tentativo successivo i titoli sono nuovi.
+        if self._titles_renamed:
+            raise InvalidDataError(
+                "categorie o conti rinominati in Notion durante la lettura: riprova"
+            )
         return out
 
     # ---------- VERIFY (tipi base) ----------

@@ -120,6 +120,14 @@ def load_status_text(
         # della chat entrano nel calcolo se non sono gia tra le righe lette (vale la versione di
         # Notion) e se non sono la riga stessa.
         saved_id = _norm_id(row.page_id)
+        # Notion mostra gia la spesa con una data fuori dal mese (modificata a mano): lo stato
+        # calcolato con la data salvata sarebbe sbagliato, quindi niente stato.
+        if any(
+            _norm_id(other.page_id) == saved_id
+            and (other.date is None or not start <= other.date <= end)
+            for other in read
+        ):
+            return None
         # Anche le righe lette fuori dal mese (giorno di margine): una spesa recente spostata in
         # Notion a un altro mese non torna nel calcolo con la data vecchia.
         seen = {_norm_id(other.page_id) for other in read}
