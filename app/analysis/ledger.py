@@ -217,6 +217,8 @@ def _base_anomalies(tx: StoredTx, tx_type: TxType) -> tuple[str, ...]:
         found.append("unresolved_relations")
     if tx.date is None:
         found.append("missing_date")
+    if not tx.name.strip():
+        found.append("missing_name")
     return tuple(found)
 
 
@@ -239,26 +241,228 @@ def _pairable(out_entry: LedgerEntry, in_entry: LedgerEntry, config: LedgerConfi
     return bool(_transfer_categories(out_tx, config) & _transfer_categories(in_tx, config))
 
 
-def _one_leg_positions(entries: list[LedgerEntry], config: LedgerConfig) -> frozenset[int]:
-    """Posizioni dei trasferimenti rimasti senza coppia, con abbinamento uno a uno in ordine."""
-    outs = [
+# Oltre questo numero di entrate (e di uscite) in una componente, la ricerca esatta puo
+# diventare troppo costosa: si usa un abbinamento greedy deterministico.
+_EXACT_LIMIT = 12
+
+# Risultato della ricerca esatta di una componente: (-righe nel periodo, -righe abbinate,
+# distanza totale, scelta di ogni uscita come indice di entrata oppure ``in_count``).
+_ComponentResult = tuple[int, int, int, tuple[int, ...]]
+
+
+def _in_period(tx: StoredTx, period: tuple[dt.date, dt.date] | None) -> bool:
+    """Vero se la riga ha una data dentro il periodo di interesse (``None`` = tutte)."""
+    if period is None:
+        return True
+    return tx.date is not None and period[0] <= tx.date <= period[1]
+
+
+def _pair_distance(out_entry: LedgerEntry, in_entry: LedgerEntry) -> int:
+    """Distanza in giorni fra le date delle due gambe (``_pairable`` garantisce che ci siano)."""
+    out_date = out_entry.tx.date
+    in_date = in_entry.tx.date
+    assert out_date is not None and in_date is not None
+    return abs((out_date - in_date).days)
+
+
+def _exact_component(
+    out_positions: list[int],
+    in_positions: list[int],
+    entries: list[LedgerEntry],
+    config: LedgerConfig,
+    period: tuple[dt.date, dt.date] | None,
+) -> list[tuple[int, int]]:
+    """
+    Miglior abbinamento di una componente con ricerca esatta e memoizzazione.
+
+    L'ordine delle priorita e quello di prodotto: prima il massimo numero di righe abbinate dentro
+    ``period``, poi il massimo numero totale di righe abbinate, poi la minima distanza in giorni,
+    infine l'ordine stabile (la prima uscita preferisce la prima entrata possibile; una uscita
+    lasciata senza coppia vale come l'entrata successiva all'ultima).
+    """
+    out_count = len(out_positions)
+    in_count = len(in_positions)
+    memo: dict[tuple[int, int], _ComponentResult] = {}
+
+    def solve(out_i: int, used: int) -> _ComponentResult:
+        """Miglior risultato per le uscite da ``out_i`` in poi con la maschera ``used``."""
+        if out_i == out_count:
+            return (0, 0, 0, ())
+        key = (out_i, used)
+        cached = memo.get(key)
+        if cached is not None:
+            return cached
+
+        # Uscita lasciata senza coppia: nessuna entrata scelta (indice sentinella ``in_count``).
+        child = solve(out_i + 1, used)
+        best: _ComponentResult = (child[0], child[1], child[2], (in_count, *child[3]))
+        out_entry = entries[out_positions[out_i]]
+        for in_i in range(in_count):
+            bit = 1 << in_i
+            if used & bit:
+                continue
+            in_entry = entries[in_positions[in_i]]
+            if not _pairable(out_entry, in_entry, config):
+                continue
+            child = solve(out_i + 1, used | bit)
+            in_period_count = int(_in_period(out_entry.tx, period)) + int(
+                _in_period(in_entry.tx, period)
+            )
+            candidate: _ComponentResult = (
+                child[0] - in_period_count,
+                child[1] - 2,
+                child[2] + _pair_distance(out_entry, in_entry),
+                (in_i, *child[3]),
+            )
+            if candidate < best:
+                best = candidate
+        memo[key] = best
+        return best
+
+    best = solve(0, 0)
+    return [
+        (out_positions[out_i], in_positions[in_i])
+        for out_i, in_i in enumerate(best[3])
+        if in_i < in_count
+    ]
+
+
+def _greedy_component(
+    out_positions: list[int],
+    in_positions: list[int],
+    entries: list[LedgerEntry],
+    config: LedgerConfig,
+) -> list[tuple[int, int]]:
+    """Abbinamento greedy (distanza crescente, poi ordine) per componenti troppo grandi."""
+    edges: list[tuple[int, int, int]] = []
+    for out_i, out_pos in enumerate(out_positions):
+        for in_i, in_pos in enumerate(in_positions):
+            if _pairable(entries[out_pos], entries[in_pos], config):
+                edges.append((_pair_distance(entries[out_pos], entries[in_pos]), out_i, in_i))
+    edges.sort()
+    used_outs: set[int] = set()
+    used_ins: set[int] = set()
+    pairs: list[tuple[int, int]] = []
+    for _, out_i, in_i in edges:
+        if out_i in used_outs or in_i in used_ins:
+            continue
+        used_outs.add(out_i)
+        used_ins.add(in_i)
+        pairs.append((out_positions[out_i], in_positions[in_i]))
+    return pairs
+
+
+def _transfer_pairs(
+    entries: list[LedgerEntry],
+    config: LedgerConfig,
+    period: tuple[dt.date, dt.date] | None,
+) -> set[int]:
+    """
+    Posizioni delle gambe di trasferimento abbinate, ottimizzando ogni componente connessa.
+
+    Due righe sono nello stesso componente se esiste un percorso di coppie possibili
+    (``_pairable``). Le componenti sono indipendenti: massimizzare il criterio in ognuna equivale a
+    massimizzarlo sul totale.
+    """
+    out_positions = [
         i
         for i, entry in enumerate(entries)
         if entry.type == "transfer" and entry.direction == "out"
     ]
-    ins = [
+    in_positions = [
         i for i, entry in enumerate(entries) if entry.type == "transfer" and entry.direction == "in"
     ]
-    used: set[int] = set()
-    for i in outs:
-        for j in ins:
-            if j in used:
+    adjacency: dict[int, list[int]] = {pos: [] for pos in (*out_positions, *in_positions)}
+    for out_pos in out_positions:
+        for in_pos in in_positions:
+            if _pairable(entries[out_pos], entries[in_pos], config):
+                adjacency[out_pos].append(in_pos)
+                adjacency[in_pos].append(out_pos)
+
+    matched: set[int] = set()
+    visited: set[int] = set()
+    for start in sorted((*out_positions, *in_positions)):
+        if start in visited:
+            continue
+        stack = [start]
+        visited.add(start)
+        component: list[int] = []
+        while stack:
+            current = stack.pop()
+            component.append(current)
+            for neighbour in adjacency[current]:
+                if neighbour not in visited:
+                    visited.add(neighbour)
+                    stack.append(neighbour)
+        component.sort()
+        component_outs = [pos for pos in component if entries[pos].direction == "out"]
+        component_ins = [pos for pos in component if entries[pos].direction == "in"]
+        if len(component_outs) <= _EXACT_LIMIT and len(component_ins) <= _EXACT_LIMIT:
+            pairs = _exact_component(component_outs, component_ins, entries, config, period)
+        else:
+            pairs = _greedy_component(component_outs, component_ins, entries, config)
+        for out_pos, in_pos in pairs:
+            matched.add(out_pos)
+            matched.add(in_pos)
+    return matched
+
+
+def _jolly_covered(
+    entries: list[LedgerEntry],
+    transfer_positions: list[int],
+    matched: set[int],
+) -> set[int]:
+    """
+    Gambe senza coppia coperte da una riga "jolly" (relation Outcome o Income non risolta).
+
+    Una riga jolly ha lo stesso importo, data a distanza <= 1 giorno e non e gia abbinata come
+    trasferimento. Ogni jolly copre una sola gamba: si sceglie quello con la data piu vicina, poi
+    per ordine (data, page_id). Le gambe sono esaminate nell'ordine del ledger.
+    """
+    unpaired = [pos for pos in transfer_positions if pos not in matched]
+    used_jolly: set[int] = set()
+    covered: set[int] = set()
+    for leg_pos in unpaired:
+        leg = entries[leg_pos].tx
+        if leg.amount is None or leg.date is None:
+            continue
+        candidates: list[tuple[int, dt.date, str, int]] = []
+        for pos, entry in enumerate(entries):
+            if pos == leg_pos or pos in matched or pos in used_jolly:
                 continue
-            if _pairable(entries[i], entries[j], config):
-                used.add(i)
-                used.add(j)
-                break
-    return frozenset(i for i in (*outs, *ins) if i not in used)
+            jolly = entry.tx
+            if not (
+                jolly.unresolved_relations.get("Outcome")
+                or jolly.unresolved_relations.get("Income")
+            ):
+                continue
+            if jolly.amount is None or jolly.amount != leg.amount or jolly.date is None:
+                continue
+            distance = abs((jolly.date - leg.date).days)
+            if distance > 1:
+                continue
+            candidates.append((distance, jolly.date, jolly.page_id, pos))
+        if candidates:
+            candidates.sort()
+            used_jolly.add(candidates[0][3])
+            covered.add(leg_pos)
+    return covered
+
+
+def _one_leg_positions(
+    entries: list[LedgerEntry],
+    config: LedgerConfig,
+    period: tuple[dt.date, dt.date] | None = None,
+) -> frozenset[int]:
+    """Posizioni dei trasferimenti rimasti davvero senza coppia ne jolly."""
+    transfer_positions = [
+        i
+        for i, entry in enumerate(entries)
+        if entry.type == "transfer" and entry.direction in ("out", "in")
+    ]
+    matched = _transfer_pairs(entries, config, period)
+    covered = _jolly_covered(entries, transfer_positions, matched)
+    return frozenset(pos for pos in transfer_positions if pos not in matched and pos not in covered)
 
 
 def _sort_key(entry: LedgerEntry) -> tuple[bool, dt.date, str]:
@@ -270,11 +474,17 @@ def build_ledger(
     rows: Iterable[StoredTx],
     config: LedgerConfig,
     is_sinking: Callable[[StoredTx], bool] | None = None,
+    *,
+    period: tuple[dt.date, dt.date] | None = None,
 ) -> Ledger:
     """
     Costruisce il registro: stesso input in qualunque ordine da un ``Ledger`` uguale.
 
-    Un ``page_id`` ripetuto e un errore dell'input (``ValueError``): conterebbe due volte la riga.
+    ``period`` sono le righe "di interesse" per l'abbinamento dei trasferimenti: a parita di altre
+    condizioni si preferisce chiudere le coppie dentro il periodo, cosi le righe dei giorni di
+    margine non rubano la contropartita a una riga del mese. Con ``period`` a ``None`` tutte le
+    righe contano allo stesso modo. Un ``page_id`` ripetuto e un errore dell'input
+    (``ValueError``): conterebbe due volte la riga.
     """
     rows = list(rows)
     counts = Counter(tx.page_id for tx in rows)
@@ -295,7 +505,7 @@ def build_ledger(
         )
 
     ordered = sorted(entries, key=_sort_key)
-    one_leg = _one_leg_positions(ordered, config)
+    one_leg = _one_leg_positions(ordered, config, period)
     final_entries = tuple(
         replace(entry, anomalies=(*entry.anomalies, "one_leg_transfer")) if i in one_leg else entry
         for i, entry in enumerate(ordered)
