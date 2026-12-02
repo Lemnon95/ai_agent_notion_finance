@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-02 (blocco `allowlist-all` su branch, da verificare e mergiare)
+**Ultimo aggiornamento:** 2026-12-02 (blocco `report-integrity` su branch, da verificare e mergiare)
 
 ## Dove Siamo
 
@@ -13,7 +13,8 @@ Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole d
 esistente. **Phase 1 completa al 2026-12-01: passi 1–9 in `main`** (pushati dall'utente),
 `make check` verde (648 test). Punti aperti in ordine di priorita nella sezione "Punti Aperti";
 la Phase 2 dipende dalla decisione sull'hosting. Dopo la Phase 1: blocco `allowlist-all` (punto
-aperto 1) sul branch `feat/allowlist-all`, `make check` verde (716 test), non ancora in `main`.
+aperto 1) in `main` locale (non ancora pushato al 2026-12-02); blocco `report-integrity` (punto
+aperto 2) sul branch `feat/report-integrity`, `make check` verde (777 test), non ancora in `main`.
 
 Fatto il 2026-11-30:
 
@@ -229,7 +230,7 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
 
 ## Dopo Phase 1 – Blocco allowlist-all
 
-Fatto il 2026-12-02 sul branch `feat/allowlist-all` (merge dall'orchestratore principale).
+Fatto il 2026-12-02, in `main` locale.
 
 - **Regola**: `TELEGRAM_ALLOWED_USER_IDS` vale per **tutto** il bot (spese, `/start`, `/annulla`,
   `/budget`, `/report`, callback, messaggi modificati): solo id in lista, solo chat private, mai
@@ -259,6 +260,41 @@ Fatto il 2026-12-02 sul branch `feat/allowlist-all` (merge dall'orchestratore pr
   id>` sia nel `.env`: senza, il bot ora rifiuta **anche la registrazione delle spese** (risponde
   con l'id da aggiungere). Poi riavviare il bot.
 
+## Dopo Phase 1 – Blocco report-integrity
+
+Fatto il 2026-12-02 sul branch `feat/report-integrity` (merge dall'orchestratore principale).
+Chiude il punto aperto 2 e la prima voce del 7.
+
+- **Regola**: il report (`/report`, `/budget`, `month_check`) non dice mai `OK` con dati mancanti
+  in silenzio. Meccanismo: report `UNKNOWN` + motivo in `MonthReport.problem` (`unreachable`,
+  `invalid_data`, `incomplete_data`, `engine_error`; chiave `problem` nel JSON, `null` con dati
+  completi). Dettagli e tabella dei testi nel design, sezione "Integrita Del Report".
+- **Casi chiusi**: riga usata dai conti con categoria o conto non risolti → "Dati incompleti: N
+  movimenti ..." con l'elenco in `/report`; colonna `Budget` (o `Name`) del DB `Outcome` mancante o
+  di altro tipo, colonne del DB transazioni rinominate → "Dati in Notion non validi: ..."; errori
+  del motore dentro il servizio → "Errore nel calcolo del report", log col solo tipo; busta
+  malformata → "Dati in Notion non validi" con nome della busta e della property (mai importi:
+  `InvalidDataError` in `app/analysis/errors.py`). "Notion non raggiungibile" resta solo per le
+  letture fallite.
+- **Riga di stato**: nessun messaggio anche con righe del mese non risolte o non valide (importo
+  mancante, XOR, senza categoria). **`/budget`** mostra ora "N righe senza data" (oggi 4 righe senza
+  data in tutto il DB: la riga comparira finche non vengono datate).
+- Verifica reale in sola lettura: `month_check` di novembre 2026 identico a `main` (totali, regole,
+  stati, buste, anomalie) salvo la nuova chiave `problem: null`.
+- Worker DeepSeek: 1 run, 36 passi, circa 0,022 $, nessun test toccato. Review Codex: 3 P1, 3 P2,
+  1 P3. Corretti dall'orchestratore (test prima): schema del DB transazioni e `Name` di `Outcome`,
+  `Tipo` della busta senza valore nel messaggio, riga di stato su righe non valide, regola annuale
+  disattivata senza valore parziale, righe senza data in `/budget`, nome della busta nell'errore
+  di `Attivo`. Non corretti (punti aperti 6): righe non valide fuori dal mese usate da regole
+  annuali o buste; falsa anomalia di trasferimento con relation non risolta nel giorno di margine.
+  Ricontrollo Codex: 2 P1, 2 P2, 1 P3; chiusi dall'orchestratore senza terzo ricontrollo (test
+  prima) lo schema delle transazioni verificato anche prima dei budget, la riga di stato con un
+  giorno di margine e confini locali, il nome di una busta inattiva con titolo malformato. Restano
+  aperti (punto 6): riga con `Name` vuoto che sfugge alle regole a tag (report `OK`); confini UTC del
+  filtro Notion per righe con orario inserite a mano (inizio anno del progressivo); conteggio delle
+  righe senza data non mostrato quando il report e `UNKNOWN`.
+- **Per l'utente**: dopo il merge **riavviare il bot**.
+
 ## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
 
 Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra. Verificati sul codice dalla
@@ -268,13 +304,8 @@ review Codex della documentazione del 2026-12-01.
    `allowlist-all` (sezione sopra). Resta, preesistente e fuori da quel blocco: un **messaggio
    modificato** dal proprietario viene rielaborato come nuova spesa (il filtro di testo accetta
    anche `edited_message`); da decidere se ignorare le modifiche o avvisare.
-2. **Report `OK` con dati incompleti in due casi**: (a) un id di categoria che il gateway non
-   risolve diventa solo anomalia `unresolved_relations` e la riga esce dai totali se era la sua
-   unica categoria; (b) la property `Budget` del DB `Outcome` mancante o di tipo diverso da
-   `number` vale come "nessun budget" (le regole di categoria spariscono). Errori del motore (es.
-   `page_id` duplicato) avvengono fuori dal `try` del servizio dei report. Sono `UNKNOWN` solo:
-   errori di lettura Notion, paginazione incompleta, relation troncate, buste illeggibili o
-   malformate, dati annuali mancanti per una regola annuale attiva.
+2. ~~Report `OK` con dati incompleti~~: **chiuso** dal blocco `report-integrity` (sezione
+   sopra).
 3. **Trasferimenti a due righe non atomici**: le due pagine si creano in sequenza e l'idempotenza
    si aggiorna solo a piano completato; se la seconda scrittura fallisce la prima resta in Notion e
    un nuovo tentativo puo duplicarla.
@@ -285,9 +316,15 @@ review Codex della documentazione del 2026-12-01.
    del calcolo puo dare uno stato basato sui dati salvati.
 6. **Report, casi rari**: abbinamento greedy dei trasferimenti (piu categorie di trasferimento
    sulla stessa riga; piu coppie uguali ai bordi di mesi adiacenti); il ribasamento di una busta
-   riscrive la classificazione dei mesi passati (i pagamenti del ciclo chiuso tornano spese).
-7. **Minori**: il report dice "Notion non raggiungibile" anche quando Notion ha risposto con una
-   busta malformata (l'errore che nomina la busta finisce solo nei log interni); un errore di validazione del TOML puo ripetere su stderr il valore respinto (solo
+   riscrive la classificazione dei mesi passati (i pagamenti del ciclo chiuso tornano spese);
+   righe non valide (importo mancante, XOR, senza categoria) fuori dal mese usate da regole
+   annuali o saldi delle buste non segnalate; relation non risolta nel giorno di margine → falsa
+   anomalia "trasferimento senza contropartita"; riga con `Name` vuoto che sfugge alle regole a
+   tag senza anomalia; filtro Notion con confini UTC per righe con orario inserite a mano (inizio
+   anno); righe senza data non contate nel testo quando il report e `UNKNOWN` (review
+   `report-integrity`).
+7. **Minori**: ~~"Notion non raggiungibile" con una busta malformata~~ (chiuso da
+   `report-integrity`); un errore di validazione del TOML puo ripetere su stderr il valore respinto (solo
    terminale locale); il client HTTP del gateway dei report non viene chiuso esplicitamente;
    `undone_urls` cresce in memoria fino al riavvio; il JSON di `month_check` ha sempre le chiavi
    delle buste.
@@ -299,7 +336,7 @@ review Codex della documentazione del 2026-12-01.
 
 ## Prossimi Passi Possibili
 
-- Merge di `feat/allowlist-all` dopo la verifica dell'orchestratore principale.
+- Merge di `feat/report-integrity` dopo la verifica dell'orchestratore principale.
 - Decidere cosa fare dei messaggi modificati (punto aperto 1).
 - Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
   `Subscriptions` e notifiche programmate con deduplica.

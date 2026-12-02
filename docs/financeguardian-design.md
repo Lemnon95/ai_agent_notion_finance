@@ -509,10 +509,24 @@ regola `UNKNOWN`, come prima.
   giorno di margine ai bordi (serve solo ad abbinare i trasferimenti) e le righe senza data. Non si
   prova a capire quali regole la riga toccherebbe: una categoria sconosciuta puo essere qualunque
   categoria, un conto sconosciuto puo essere legacy, quindi tutte le regole diventano `UNKNOWN`.
-- **Colonna `Budget`**: `read_category_budgets` legge lo schema del DB `Outcome` prima delle righe
-  (una chiamata in piu).
-- **Riga di stato** (passo 8): resta "in caso di errore nessun messaggio"; dati non validi o una
-  riga del mese con relation non risolte → nessuna riga di stato, log col solo tipo.
+- **Schema**: `read_category_budgets` legge lo schema del DB `Outcome` prima delle righe (una
+  chiamata in piu): servono `Name` title e `Budget` number. `query_transactions` verifica lo schema
+  del DB delle transazioni (`Name`, `Amount`, `Date`, relation `Account`/`Outcome`/`Income`): una
+  colonna rinominata farebbe leggere le relation come vuote. Entrambi → `invalid_data`.
+- **Regola annuale disattivata** con righe da gennaio incomplete: il mese non si blocca, la regola
+  resta `DISABLED` senza valore.
+- **Riga di stato** (passo 8): resta "in caso di errore nessun messaggio"; dati non validi, una
+  riga del mese con relation non risolte o una riga del mese non valida (`unclassified`: importo
+  mancante o non valido, XOR, nessuna categoria) → nessuna riga di stato, log col solo tipo.
+- **`/budget`** mostra anche "N righe senza data: dettagli con /report" (il conteggio, come nel
+  report, riguarda tutte le righe senza data, non solo quelle del mese).
+- **Limiti noti (review del 2026-12-02)**: righe non valide (importo mancante, XOR, senza
+  categoria) del mese restano anomalie visibili con report `OK`; quelle fuori dal mese usate dalle
+  regole annuali o dai saldi delle buste non sono segnalate. Una relation non risolta nel giorno di
+  margine puo dare una falsa anomalia "trasferimento senza contropartita" (totali corretti). Una
+  riga con `Name` vuoto non riceve tag e sfugge alle regole a tag senza anomalia. La riga di stato
+  legge il mese con un giorno di margine e applica i confini locali; il report da inizio anno no
+  (righe con orario inserite a mano a cavallo della mezzanotte UTC del 1 gennaio).
 - **Testi**: `/report` e `month_check` usano lo stesso testo (`report_text.problem_text`);
   `/budget` la stessa frase con "❔" e, per dati incompleti, "Dettagli con /report". Il bot
   risponde solo all'utente in allowlist in chat privata, quindi il nome della busta si puo
