@@ -22,7 +22,7 @@ from .normalizer import (
     normalize_account,
     normalize_outcome,
 )
-from .notion_gateway import NotionGateway
+from .notion_gateway import NotionGateway, UncertainWriteError
 from .observability import log_event
 from .rule_parser import RuleParseResult, parse_with_rules
 from .settings import settings
@@ -51,6 +51,11 @@ _SIGNED_NUMBER_RE = re.compile(r"(?<!\d)([+-])\s*\d")
 _LABEL_CATEGORIES = ("Poker", "Apparamento")
 
 
+def _text_key(chat_id: int | None, text: str) -> tuple[int | None, str]:
+    """Chiave della frase per chat: spazi e maiuscole non contano."""
+    return chat_id, " ".join(text.split()).casefold()
+
+
 @dataclass
 class SavedTransaction:
     tx: NotionTx
@@ -70,14 +75,27 @@ class ProcessResult:
 class TransferRolledBackError(Exception):
     """Trasferimento fallito: le pagine gia create sono state archiviate."""
 
+    def __init__(self, *, uncertain: NotionTx | None = None) -> None:
+        super().__init__("transfer rolled back")
+        # Riga la cui scrittura ha avuto esito incerto: Notion potrebbe averla salvata.
+        self.uncertain = uncertain
+
 
 class TransferIncompleteError(Exception):
     """Trasferimento incompleto: alcune pagine sono rimaste e vanno cancellate a mano."""
 
-    def __init__(self, leftover: list[SavedTransaction], *, repeated: bool = False) -> None:
+    def __init__(
+        self,
+        leftover: list[SavedTransaction],
+        *,
+        repeated: bool = False,
+        uncertain: NotionTx | None = None,
+    ) -> None:
         super().__init__("transfer incomplete")
         self.leftover = leftover
         self.repeated = repeated
+        # Riga la cui scrittura ha avuto esito incerto: Notion potrebbe averla salvata.
+        self.uncertain = uncertain
 
 
 class FinanceService:
@@ -96,6 +114,9 @@ class FinanceService:
         # Ultima registrazione per chat (chiave idempotenza + risultato), per /annulla.
         # Solo in memoria: si perde al riavvio del bot.
         self._last_saved: dict[int | None, tuple[str, ProcessResult]] = {}
+        # Testo normalizzato del messaggio -> chiave del piano incompleto, per bloccare la stessa
+        # frase anche quando il piano (con la data) cambia, es. dopo mezzanotte.
+        self._incomplete_texts: dict[tuple[int | None, str], str] = {}
         # Avviso se OpenAI ha annunciato lo spegnimento di LLM_MODEL (vedi check_model_shutdown).
         self.model_warning: str | None = None
 
@@ -150,12 +171,16 @@ class FinanceService:
             plan_kind = "single"
 
         key = make_plan_key(chat_id, plan)
+        # Prima dei duplicati: un piano rimasto a meta blocca la stessa frase (anche il giorno
+        # dopo), a meno che l'utente abbia cestinato a mano tutte le pagine rimaste.
+        blocked = await self._incomplete_retry(chat_id, text, key)
+        if blocked is not None:
+            raise blocked
         cached = self.idempotency.get(key)
         if cached:
             if cached.incomplete:
-                # Il piano e rimasto a meta: non riscrivo nulla, /annulla deve puntare alle pagine
-                # rimaste (anche se nel frattempo la chat ha salvato altro).
-                self._last_saved[chat_id] = (key, cached)
+                # Difensivo: _incomplete_retry ha gia gestito i piani incompleti. Non toccare
+                # _last_saved: un tentativo respinto non deve spostare il bersaglio di /annulla.
                 log_event(log, "transfer_incomplete", count=len(cached.saved), repeated=True)
                 raise TransferIncompleteError(cached.saved, repeated=True)
             log_event(log, "duplicate_transaction_skipped", parser=parser, count=len(plan))
@@ -181,10 +206,11 @@ class FinanceService:
         except Exception as exc:
             if not saved:
                 raise
+            uncertain = plan[len(saved)] if isinstance(exc, UncertainWriteError) else None
             leftover = await self._roll_back(saved)
             if not leftover:
                 log_event(log, "transfer_rolled_back", count=len(saved))
-                raise TransferRolledBackError() from exc
+                raise TransferRolledBackError(uncertain=uncertain) from exc
             log_event(log, "transfer_incomplete", count=len(leftover), repeated=False)
             result = ProcessResult(
                 saved=leftover,
@@ -194,14 +220,64 @@ class FinanceService:
             )
             # Nessuna scadenza: finche le pagine restano, lo stesso piano non va riscritto.
             self.idempotency.set(key, result, ttl_seconds=math.inf)
+            self._incomplete_texts[_text_key(chat_id, text)] = key
             self._last_saved[chat_id] = (key, result)
-            raise TransferIncompleteError(leftover) from exc
+            raise TransferIncompleteError(leftover, uncertain=uncertain) from exc
 
         result = ProcessResult(saved=saved, parser=parser, plan_kind=plan_kind)
         self.idempotency.set(key, result)
         self._last_saved[chat_id] = (key, result)
         log_event(log, "transaction_saved", parser=parser, kind=plan_kind, count=len(saved))
         return result
+
+    async def _incomplete_retry(
+        self, chat_id: int | None, text: str, key: str
+    ) -> TransferIncompleteError | None:
+        """Blocca la frase di un piano incompleto, salvo che le pagine siano nel cestino.
+
+        Cerca prima per testo normalizzato (la stessa frase il giorno dopo produce una chiave
+        diversa) e poi per chiave del piano. Se tutte le pagine salvate di un piano incompleto
+        risultano cestinate a mano, sblocca il piano e lascia proseguire il salvataggio normale.
+        Restituisce l'errore da sollevare, oppure ``None``.
+        """
+        text_key = _text_key(chat_id, text)
+        indexed = self._incomplete_texts.get(text_key)
+        candidates = [indexed] if indexed is not None else []
+        if key not in candidates:
+            candidates.append(key)
+        for candidate in candidates:
+            record = self.idempotency.get(candidate)
+            if record is None or not record.incomplete:
+                if candidate == indexed:
+                    self._incomplete_texts.pop(text_key, None)
+                continue
+            if await self._all_pages_trashed(record.saved):
+                self.idempotency.delete(candidate)
+                for text_registered, plan_key in list(self._incomplete_texts.items()):
+                    if plan_key == candidate:
+                        del self._incomplete_texts[text_registered]
+                last = self._last_saved.get(chat_id)
+                if last is not None and last[0] == candidate:
+                    del self._last_saved[chat_id]
+                log_event(log, "transfer_unblocked", count=len(record.saved))
+                continue
+            log_event(log, "transfer_incomplete", count=len(record.saved), repeated=True)
+            return TransferIncompleteError(record.saved, repeated=True)
+        return None
+
+    async def _all_pages_trashed(self, saved: list[SavedTransaction]) -> bool:
+        """True solo se ogni pagina risulta cestinata; errori o dubbi valgono "non confermato"."""
+        if not saved:
+            return False
+        for entry in saved:
+            try:
+                trashed = await asyncio.to_thread(self.gateway.is_page_trashed, entry.url)
+            except Exception as exc:
+                log_event(log, "transfer_trash_check_failed", error=type(exc).__name__)
+                return False
+            if not trashed:
+                return False
+        return True
 
     async def _roll_back(self, saved: list[SavedTransaction]) -> list[SavedTransaction]:
         """Archivia in ordine inverso le pagine del piano, restituendo le rimaste."""

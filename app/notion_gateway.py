@@ -8,7 +8,9 @@ from decimal import Decimal
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
+import httpx
 from notion_client import Client
+from notion_client.errors import HTTPResponseError
 
 from .analysis.envelopes import Envelope, EnvelopeKind, validate_envelopes
 from .analysis.errors import InvalidDataError
@@ -45,6 +47,10 @@ ENVELOPE_PROPS = {
 
 class StalePageError(RuntimeError):
     """La pagina e cambiata, archiviata o nel cestino dopo l'anteprima: nessun aggiornamento."""
+
+
+class UncertainWriteError(Exception):
+    """Notion non ha confermato la creazione: la pagina potrebbe essere stata salvata."""
 
 
 def _next_cursor(response: dict[str, Any]) -> str | None:
@@ -649,12 +655,30 @@ class NotionGateway:
         if tx.notes:
             props["Notes"] = {"rich_text": [{"type": "text", "text": {"content": tx.notes}}]}
 
-        page = cast(
-            dict[str, Any],
-            self.client.pages.create(parent={"database_id": self.db_id}, properties=props),
-        )
+        try:
+            page = cast(
+                dict[str, Any],
+                self.client.pages.create(parent={"database_id": self.db_id}, properties=props),
+            )
+        except HTTPResponseError as exc:
+            # 4xx: Notion ha rifiutato la richiesta, nessuna pagina creata. 5xx: esito ignoto.
+            # APIResponseError e una sottoclasse, quindi questo ramo copre entrambe.
+            if exc.status < 500:
+                raise
+            raise UncertainWriteError("Notion non ha confermato la creazione della pagina") from exc
+        except httpx.ConnectError:
+            # La richiesta non e mai partita: nessuna pagina creata. ConnectTimeout non e una
+            # sottoclasse di ConnectError, quindi finisce nel ramo incerto qui sotto.
+            raise
+        except Exception as exc:
+            raise UncertainWriteError("Notion non ha confermato la creazione della pagina") from exc
         url = page.get("url")
-        return url if isinstance(url, str) else self._page_url(str(page["id"]))
+        if isinstance(url, str):
+            return url
+        page_id = page.get("id")
+        if isinstance(page_id, str):
+            return self._page_url(page_id)
+        raise UncertainWriteError("Notion ha creato una pagina ma non ne ha indicato l'id")
 
     def update_categories(
         self,
@@ -739,3 +763,9 @@ class NotionGateway:
         """Sposta nel cestino di Notion la pagina indicata (recuperabile da Notion)."""
         page_id = self._page_id_from_url(url)
         self.client.pages.update(page_id=page_id, archived=True)
+
+    def is_page_trashed(self, url: str) -> bool:
+        """True se la pagina indicata e archiviata o nel cestino di Notion."""
+        page_id = self._page_id_from_url(url)
+        page = cast(dict[str, Any], self.client.pages.retrieve(page_id=page_id))
+        return bool(page.get("archived") or page.get("in_trash"))

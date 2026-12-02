@@ -35,6 +35,7 @@ from .finance_service import (
     TransferIncompleteError,
     TransferRolledBackError,
 )
+from .models import NotionTx
 from .month_report_service import ReportGateway, load_month_report
 from .notion_gateway import NotionGateway
 from .report_text import render_month_report
@@ -82,6 +83,12 @@ EDITED_MESSAGE_TEXT = (
     "riscrivi la spesa."
 )
 
+EDITED_NOT_LAST_TEXT = (
+    "ℹ️ Ho visto la modifica, ma non cambio le spese già salvate. Non è l'ultima registrazione, "
+    "quindi /annulla non la toccherebbe: se era stata salvata, cancellala a mano in Notion e "
+    "riscrivi la spesa."
+)
+
 UNAUTHORIZED_TEXT = "🔒 Questo bot è privato: risponde solo al suo proprietario, in chat privata."
 
 BOT_CLOSED_TEXT = (
@@ -116,6 +123,8 @@ async def cmd_annulla(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     try:
         undone = await service.undo_last(chat_id)
         undone_urls.update(saved.url for saved in undone)
+        if undone:
+            _last_saved_messages(bot_data).pop(chat_id, None)
     except Exception as e:
         log.exception("Errore durante /annulla: %s", e)
         await msg.reply_text("❌ Non sono riuscito ad annullare. Riprova o controlla su Notion.")
@@ -325,22 +334,41 @@ async def cmd_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await _month_command(update, context, "report", render_month_report)
 
 
+def _row_description(tx: NotionTx) -> str:
+    """Riga leggibile per l'utente: lato, conto e importo (testo semplice)."""
+    kind = "Entrata" if tx.income_categories else "Uscita"
+    return f"{kind} · {tx.account} · {fmt_amount_eur(tx.amount)}"
+
+
 def _user_error_message(e: Exception) -> str:
     """Traduce un'eccezione del servizio nel messaggio Telegram per l'utente."""
     if isinstance(e, TransferRolledBackError):
-        return TRANSFER_ROLLED_BACK_TEXT
+        if e.uncertain is None:
+            return TRANSFER_ROLLED_BACK_TEXT
+        return (
+            "⚠️ Non sono riuscito a salvare il trasferimento. Ho tolto le righe salvate, ma "
+            f"Notion non ha confermato la riga «{_row_description(e.uncertain)}»: potrebbe "
+            "averla salvata lo stesso. Controlla in Notion e, se c'è, cancellala a mano prima "
+            "di riscriverlo."
+        )
     if isinstance(e, TransferIncompleteError):
         urls = "\n".join(saved.url for saved in e.leftover)
+        uncertain_note = (
+            f"\nNotion non ha confermato la riga «{_row_description(e.uncertain)}»: potrebbe "
+            "averla salvata lo stesso. Controllala in Notion."
+            if e.uncertain is not None
+            else ""
+        )
         if e.repeated:
             return (
                 "⚠️ Questo trasferimento è incompleto: non lo salvo di nuovo per non creare "
-                "doppioni. Cancella a mano in Notion (o usa /annulla) queste pagine, poi "
-                f"riscrivilo:\n{urls}"
+                "doppioni. Cancella a mano in Notion queste pagine, poi riscrivilo:\n"
+                f"{urls}{uncertain_note}"
             )
         return (
             "⚠️ Non sono riuscito a salvare il trasferimento e nemmeno a cancellare la parte "
             "già salvata. Cancellala a mano in Notion (o usa subito /annulla) prima di "
-            f"riscriverlo:\n{urls}"
+            f"riscriverlo:\n{urls}{uncertain_note}"
         )
     emsg = str(e)
     if "missing direction" in emsg:
@@ -366,16 +394,22 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     text = msg.text.strip()
+    chat_id = update.effective_chat.id if update.effective_chat else None
     try:
         service = cast(FinanceService, context.application.bot_data["finance_service"])
-        chat_id = update.effective_chat.id if update.effective_chat else None
         result = await service.process_text(text, chat_id=chat_id)
 
     except Exception as e:
+        if isinstance(e, TransferIncompleteError) and not e.repeated:
+            # Le righe rimaste sono l'ultima registrazione: /annulla punta a questo messaggio.
+            _remember_last_saved_message(context, chat_id, getattr(msg, "message_id", None))
         log.exception("Errore durante l'elaborazione del messaggio: %s", e)
         # Testo semplice: i messaggi di errore possono contenere URL con "_" non escapati.
         await msg.reply_text(_user_error_message(e), parse_mode=None)
         return
+
+    if not result.duplicate:
+        _remember_last_saved_message(context, chat_id, getattr(msg, "message_id", None))
 
     # Da qui in poi la pagina Notion e gia stata creata: non mandare messaggi di fallimento
     # che potrebbero spingere l'utente a ritentare e duplicare la transazione.
@@ -411,11 +445,27 @@ async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TY
         return
     try:
         if msg.text and not _is_command_message(update, msg):
-            await msg.reply_text(EDITED_MESSAGE_TEXT, do_quote=True)
+            chat_id = update.effective_chat.id if update.effective_chat else None
+            last_id = _last_saved_messages(context.application.bot_data).get(chat_id)
+            text = EDITED_MESSAGE_TEXT if last_id == msg.message_id else EDITED_NOT_LAST_TEXT
+            await msg.reply_text(text, do_quote=True)
     except Exception as exc:
         log.warning("Risposta al messaggio modificato non inviata: %s", type(exc).__name__)
     # CommandHandler e handle_text accettano anche i messaggi modificati: ferma tutto il gruppo 0.
     raise ApplicationHandlerStop
+
+
+def _last_saved_messages(bot_data: dict[str, Any]) -> dict[int | None, int]:
+    """Chat -> id del messaggio dell'ultima registrazione annullabile con /annulla."""
+    return cast(dict[int | None, int], bot_data.setdefault("last_saved_message_ids", {}))
+
+
+def _remember_last_saved_message(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int | None, message_id: int | None
+) -> None:
+    if message_id is None:
+        return
+    _last_saved_messages(context.application.bot_data)[chat_id] = message_id
 
 
 def _schedule_status_line(
