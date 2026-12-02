@@ -244,6 +244,10 @@ def _budget_lines(report: MonthReport) -> str:
         noun = "anomalia" if count == 1 else "anomalie"
         lines.append(f"⚠️ {count} {noun}: dettagli con /report")
 
+    if report.undated_count:
+        rows = "riga" if report.undated_count == 1 else "righe"
+        lines.append(f"⚠️ {report.undated_count} {rows} senza data: dettagli con /report")
+
     return "\n".join(lines)
 
 

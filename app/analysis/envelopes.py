@@ -79,7 +79,8 @@ class Envelope:
         if not self.name.strip():
             raise InvalidDataError(f"Busta senza nome (page_id {self.page_id})")
         if self.kind not in ("accantonamento", "bankroll"):
-            self._error("Tipo", f"valore non ammesso: {self.kind!r}")
+            # Mai il valore respinto: il messaggio arriva all'utente.
+            self._error("Tipo", "valore non ammesso (atteso accantonamento o bankroll)")
         # copy_abs e i confronti sono esatti: non dipendono dal contesto decimale di chi chiama.
         if (
             not self.initial_balance.is_finite()

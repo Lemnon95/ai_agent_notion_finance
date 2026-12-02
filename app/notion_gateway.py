@@ -19,6 +19,15 @@ from .taxonomy import Taxonomy
 
 LOCAL_TZ = ZoneInfo("Europe/Rome")
 RELATION_PROPS = ("Account", "Outcome", "Income")
+# Schema minimo del DB delle transazioni letto dal report.
+TX_PROPS = {
+    "Name": "title",
+    "Amount": "number",
+    "Date": "date",
+    "Account": "relation",
+    "Outcome": "relation",
+    "Income": "relation",
+}
 # Schema atteso del DB delle buste (la formula "Quota mensile" non si legge e non si controlla).
 ENVELOPE_PROPS = {
     "Name": "title",
@@ -171,6 +180,8 @@ class NotionGateway:
         # schema (report UNKNOWN), mai "nessun budget".
         db = cast(dict[str, Any], self.client.databases.retrieve(db_id))
         schema = cast(dict[str, Any], db.get("properties", {}))
+        if cast(dict[str, Any], schema.get("Name") or {}).get("type") != "title":
+            raise InvalidDataError("nel database delle categorie Outcome manca la colonna Name")
         if cast(dict[str, Any], schema.get("Budget") or {}).get("type") != "number":
             raise InvalidDataError(
                 "nel database delle categorie Outcome manca la colonna Budget di tipo numero"
@@ -263,14 +274,14 @@ class NotionGateway:
         """Converte una pagina Notion in ``Envelope``; ``None`` se la riga non e attiva."""
         props = cast(dict[str, Any], page.get("properties", {}))
         page_id = cast(str, page["id"])
+        # Nei messaggi il nome della busta se c'e, altrimenti l'id della pagina.
+        label = f"'{self._extract_title(page)}'" if self._extract_title(page) else page_id
         active = cast(dict[str, Any] | None, props.get("Attivo"))
         if not active or active.get("type") != "checkbox":
-            raise InvalidDataError(
-                f"Property 'Attivo' mancante o non checkbox nella busta {page_id}"
-            )
+            raise InvalidDataError(f"Property 'Attivo' mancante o non checkbox nella busta {label}")
         checked = active.get("checkbox")
         if not isinstance(checked, bool):
-            raise InvalidDataError(f"Property 'Attivo' senza valore booleano nella busta {page_id}")
+            raise InvalidDataError(f"Property 'Attivo' senza valore booleano nella busta {label}")
         if not checked:
             return None
 
@@ -478,6 +489,14 @@ class NotionGateway:
         """
         if start > end:
             raise ValueError(f"Intervallo non valido: {start} > {end}")
+        # Una colonna rinominata o di altro tipo darebbe righe lette a meta (es. relation sempre
+        # vuote, entrate sparite): errore di schema, mai conti parziali.
+        for prop_name, expected in TX_PROPS.items():
+            if self._prop_type(prop_name) != expected:
+                raise InvalidDataError(
+                    f"nel database delle transazioni manca la colonna {prop_name} "
+                    f"di tipo {expected}"
+                )
         flt: dict[str, Any] = {
             "and": [
                 {"property": "Date", "date": {"on_or_after": start.isoformat()}},

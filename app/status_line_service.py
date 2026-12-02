@@ -99,6 +99,10 @@ def load_status_text(
         # stato basato su dati incompleti.
         if any(any(other.unresolved_relations.values()) for other in rows):
             raise InvalidDataError("movimenti del mese con categoria o conto non riconosciuti")
+        # Stesso principio per le righe non valide (importo, XOR, nessuna categoria): potrebbero
+        # essere spese delle regole toccate, quindi nessuno stato finche non si correggono.
+        if any(classify(other, cfg.ledger, matcher) == "unclassified" for other in rows):
+            raise InvalidDataError("movimenti del mese non validi")
         results = status_results(
             row,
             rows,

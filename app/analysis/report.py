@@ -15,7 +15,7 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import (
     ROUND_HALF_UP,
     Context,
@@ -439,10 +439,17 @@ def build_month_report(
             ledger_config,
             matcher,
         )
+    # Con regole annuali solo disattivate i dati da gennaio non bloccano il mese, ma un valore
+    # calcolato su righe incomplete non si mostra: la regola resta DISABLED senza valore.
+    year_incomplete = year_ledger is not None and any(
+        any(entry.tx.unresolved_relations.values())
+        for entry in year_ledger.entries
+        if entry.tx.date is not None
+    )
     results: list[RuleResult] = []
     for rule in rules:
         if rule.period == "year":
-            rule_ledger = year_ledger
+            rule_ledger = None if year_incomplete else year_ledger
             period_end = year_end
             rule_quotas = ytd_quotas
             # Un mese passato non e la fine dell'anno: l'obiettivo annuale resta in attesa.
@@ -452,17 +459,18 @@ def build_month_report(
             period_end = end
             rule_quotas = month_quotas
             rule_today = today
-        results.append(
-            evaluate(
-                rule,
-                rule_ledger,
-                period_end=period_end,
-                today=rule_today,
-                tags=tags,
-                exclusions=exclusions,
-                sinking_quotas=rule_quotas,
-            )
+        result = evaluate(
+            rule,
+            rule_ledger,
+            period_end=period_end,
+            today=rule_today,
+            tags=tags,
+            exclusions=exclusions,
+            sinking_quotas=rule_quotas,
         )
+        if rule_ledger is None and year_incomplete and not rule.enabled:
+            result = replace(result, state="DISABLED")
+        results.append(result)
 
     envelope_report_list: tuple[EnvelopeReport, ...] = ()
     if envelopes:
