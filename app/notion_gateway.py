@@ -20,6 +20,8 @@ from .settings import settings
 from .taxonomy import Taxonomy
 
 LOCAL_TZ = ZoneInfo("Europe/Rome")
+# Segnaposto in ``StoredTx.unresolved_relations`` per una relation che Notion ha troncato.
+TRUNCATED_RELATION = "(relation troncata)"
 RELATION_PROPS = ("Account", "Outcome", "Income")
 # Schema minimo del DB delle transazioni letto dal report.
 TX_PROPS = {
@@ -591,10 +593,11 @@ class NotionGateway:
             ids = [cast(str, r["id"]) for r in rel if r.get("id")]
             titles, missing = self._relation_titles(prop_name, ids)
             resolved[prop_name] = titles
-            # Una relation troncata non e stata letta per intero: i conti sarebbero parziali, quindi
-            # la lettura fallisce (il report diventa UNKNOWN).
+            # Una relation troncata non e stata letta per intero: la riga e marcata come non
+            # risolta. Chi la usa nella finestra effettiva la tratta come dati incompleti (mai
+            # conti parziali); una riga dei giorni di margine non fa fallire tutta la lettura.
             if rel_prop.get("has_more"):
-                raise RuntimeError(f"relation {prop_name} troncata nella risposta di Notion")
+                missing = [*missing, TRUNCATED_RELATION]
             if missing:
                 unresolved[prop_name] = tuple(missing)
 
