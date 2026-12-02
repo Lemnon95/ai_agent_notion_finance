@@ -10,7 +10,9 @@ import time
 from decimal import Decimal
 from typing import Any, cast
 
+import httpx
 import pytest
+from notion_client.errors import APIErrorCode, APIResponseError, RequestTimeoutError
 from pytest import MonkeyPatch
 
 from app.finance_service import (
@@ -21,6 +23,7 @@ from app.finance_service import (
 )
 from app.idempotency import IdempotencyStore
 from app.models import NotionTx
+from app.notion_gateway import NotionGateway, UncertainWriteError
 from app.rule_parser import RuleParseResult, parse_with_rules
 from app.settings import settings
 from app.taxonomy import Taxonomy, set_taxonomy
@@ -43,22 +46,35 @@ def _url(n: int) -> str:
 
 
 class FlakyGateway:
-    """Registra ogni chiamata; la scrittura numero N o l'archiviazione di un URL fallisce."""
+    """Registra ogni chiamata; la scrittura numero N o l'archiviazione di un URL fallisce.
+
+    ``uncertain_save_at``: la scrittura numero N solleva ``UncertainWriteError`` (Notion potrebbe
+    averla eseguita). ``trashed``: pagine che l'utente ha cestinato a mano in Notion.
+    """
 
     def __init__(
-        self, fail_save_at: set[int] | None = None, fail_archive: set[str] | None = None
+        self,
+        fail_save_at: set[int] | None = None,
+        fail_archive: set[str] | None = None,
+        uncertain_save_at: set[int] | None = None,
     ) -> None:
         self.fail_save_at = set() if fail_save_at is None else fail_save_at
         self.fail_archive = set() if fail_archive is None else fail_archive
+        self.uncertain_save_at = set() if uncertain_save_at is None else uncertain_save_at
         self.save_calls = 0
         self.saved: list[str] = []
         self.archive_calls: list[str] = []
         self.archived: list[str] = []
+        self.trashed: set[str] = set()
+        self.fail_trash_check = False
+        self.trash_checks: list[str] = []
 
     def save_transaction(self, tx: NotionTx) -> str:
         self.save_calls += 1
         if self.save_calls in self.fail_save_at:
             raise RuntimeError("notion giu")
+        if self.save_calls in self.uncertain_save_at:
+            raise UncertainWriteError("timeout")
         url = _url(self.save_calls)
         self.saved.append(url)
         return url
@@ -68,6 +84,12 @@ class FlakyGateway:
         if url in self.fail_archive:
             raise RuntimeError("archiviazione giu")
         self.archived.append(url)
+
+    def is_page_trashed(self, url: str) -> bool:
+        self.trash_checks.append(url)
+        if self.fail_trash_check:
+            raise RuntimeError("lettura giu")
+        return url in self.trashed or url in self.archived
 
 
 def _tx(account: str, *, outcome: bool) -> NotionTx:
@@ -263,7 +285,7 @@ def test_undo_after_incomplete_transfer_archives_leftover_and_allows_resending(
     assert [saved.url for saved in again.saved] == [_url(3), _url(4)]
 
 
-def test_retry_of_incomplete_transfer_points_undo_to_its_leftover(service_for: Any) -> None:
+def test_retry_of_incomplete_transfer_does_not_steal_undo(service_for: Any) -> None:
     gateway = FlakyGateway(fail_save_at={2}, fail_archive={_url(1)})
     service = service_for(gateway)
     with pytest.raises(TransferIncompleteError):
@@ -272,11 +294,10 @@ def test_retry_of_incomplete_transfer_points_undo_to_its_leftover(service_for: A
     assert [saved.url for saved in other.saved] == [_url(3)]
 
     with pytest.raises(TransferIncompleteError):
-        _run(service, TRANSFER)  # l'utente riprova e legge "usa /annulla"
-    gateway.fail_archive.clear()
+        _run(service, TRANSFER)  # nuovo tentativo respinto
 
-    assert [saved.url for saved in asyncio.run(service.undo_last(7))] == [_url(1)]
-    assert gateway.archived == [_url(1)]
+    # /annulla resta sulla spesa registrata per ultima.
+    assert [saved.url for saved in asyncio.run(service.undo_last(7))] == [_url(3)]
 
 
 def test_incomplete_transfer_in_another_chat_does_not_block_this_chat(service_for: Any) -> None:
@@ -371,3 +392,254 @@ def test_repeated_incomplete_message_says_the_transfer_is_incomplete() -> None:
     assert "incompleto" in repeated
     assert _url(1) in repeated and "a mano" in repeated and "/annulla" in repeated
     assert repeated != first
+
+
+# --- review: esito incerto, giorno dopo, cancellazione a mano ------------------------------
+
+
+def test_uncertain_second_write_is_reported_not_called_nothing_saved(service_for: Any) -> None:
+    gateway = FlakyGateway(uncertain_save_at={2})
+    service = service_for(gateway)
+
+    with pytest.raises(TransferRolledBackError) as info:
+        _run(service, TRANSFER)
+
+    assert gateway.archived == [_url(1)]
+    assert info.value.uncertain is not None
+    assert info.value.uncertain.account == "Contanti"
+    assert isinstance(info.value.__cause__, UncertainWriteError)
+
+
+def test_certain_rollback_has_no_uncertain_row(service_for: Any) -> None:
+    gateway = FlakyGateway(fail_save_at={2})
+    service = service_for(gateway)
+
+    with pytest.raises(TransferRolledBackError) as info:
+        _run(service, TRANSFER)
+
+    assert info.value.uncertain is None
+
+
+def test_uncertain_write_with_failed_archive_reports_both(service_for: Any) -> None:
+    gateway = FlakyGateway(uncertain_save_at={2}, fail_archive={_url(1)})
+    service = service_for(gateway)
+
+    with pytest.raises(TransferIncompleteError) as info:
+        _run(service, TRANSFER)
+
+    assert [saved.url for saved in info.value.leftover] == [_url(1)]
+    assert info.value.uncertain is not None
+    assert info.value.uncertain.account == "Contanti"
+
+
+def test_same_text_on_another_day_is_still_blocked(
+    service_for: Any, monkeypatch: MonkeyPatch
+) -> None:
+    gateway = FlakyGateway(fail_save_at={2}, fail_archive={_url(1)})
+    service = service_for(gateway)
+    day = [dt.date(2026, 11, 10)]
+
+    def parse(text: str, *args: Any, **kwargs: Any) -> RuleParseResult:
+        txs = [_tx("Hype", outcome=True), _tx("Contanti", outcome=False)]
+        return RuleParseResult(
+            transactions=[tx.model_copy(update={"date": day[0]}) for tx in txs], kind="transfer"
+        )
+
+    monkeypatch.setattr("app.finance_service.parse_with_rules", parse)
+    with pytest.raises(TransferIncompleteError):
+        _run(service, "prelievo 30 da Hype")
+
+    day[0] = dt.date(2026, 11, 11)  # dopo mezzanotte: stessa frase, piano con un'altra data
+    with pytest.raises(TransferIncompleteError) as info:
+        _run(service, "  Prelievo 30   da hype ")
+
+    assert info.value.repeated
+    assert [saved.url for saved in info.value.leftover] == [_url(1)]
+    assert gateway.save_calls == 2
+
+
+def test_pages_trashed_by_hand_unblock_the_retry(service_for: Any) -> None:
+    gateway = FlakyGateway(fail_save_at={2}, fail_archive={_url(1)})
+    service = service_for(gateway)
+    with pytest.raises(TransferIncompleteError):
+        _run(service, TRANSFER)
+    gateway.trashed.add(_url(1))  # l'utente la cestina a mano in Notion
+
+    result = _run(service, TRANSFER)
+
+    assert not result.duplicate
+    assert [saved.url for saved in result.saved] == [_url(3), _url(4)]
+    assert gateway.trash_checks == [_url(1)]
+    assert gateway.archive_calls == [_url(1)]  # nessuna nuova archiviazione
+
+
+def test_failed_trash_check_keeps_the_retry_blocked(service_for: Any) -> None:
+    gateway = FlakyGateway(fail_save_at={2}, fail_archive={_url(1)})
+    service = service_for(gateway)
+    with pytest.raises(TransferIncompleteError):
+        _run(service, TRANSFER)
+    gateway.trashed.add(_url(1))
+    gateway.fail_trash_check = True
+
+    with pytest.raises(TransferIncompleteError) as info:
+        _run(service, TRANSFER)
+
+    assert info.value.repeated
+    assert gateway.save_calls == 2
+
+
+def test_partially_trashed_leftover_keeps_the_retry_blocked(service_for: Any) -> None:
+    gateway = FlakyGateway(fail_save_at={3}, fail_archive={_url(1), _url(2)})
+    service = service_for(gateway)
+    with pytest.raises(TransferIncompleteError):
+        _run(service, THREE_LINES)
+    gateway.trashed.add(_url(2))
+
+    with pytest.raises(TransferIncompleteError) as info:
+        _run(service, THREE_LINES)
+
+    assert [saved.url for saved in info.value.leftover] == [_url(1), _url(2)]
+    assert gateway.save_calls == 3
+
+
+def test_uncertain_rollback_message_names_the_row_to_check() -> None:
+    uncertain = _tx("Contanti", outcome=False)
+
+    message = _user_error_message(TransferRolledBackError(uncertain=uncertain))
+
+    assert "non ho salvato niente" not in message
+    assert "Contanti" in message and "30,00€" in message
+    assert "Notion" in message and "a mano" in message
+
+
+def test_uncertain_incomplete_message_lists_pages_and_the_row_to_check() -> None:
+    uncertain = _tx("Contanti", outcome=False)
+
+    message = _user_error_message(TransferIncompleteError([_saved(_url(1))], uncertain=uncertain))
+
+    assert _url(1) in message
+    assert "Contanti" in message and "30,00€" in message
+
+
+def test_repeated_incomplete_message_points_to_notion_not_to_undo() -> None:
+    message = _user_error_message(TransferIncompleteError([_saved(_url(1))], repeated=True))
+
+    assert "/annulla" not in message
+    assert "a mano" in message and _url(1) in message
+
+
+# --- gateway: esito certo o incerto della creazione, pagina nel cestino ---------------------
+
+
+class _Pages:
+    def __init__(self, outcome: Any) -> None:
+        self.outcome = outcome
+        self.retrieved: list[str] = []
+
+    def create(self, **kwargs: Any) -> dict[str, Any]:
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return cast(dict[str, Any], self.outcome)
+
+    def retrieve(self, page_id: str) -> dict[str, Any]:
+        self.retrieved.append(page_id)
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return cast(dict[str, Any], self.outcome)
+
+
+def _gateway_with(monkeypatch: MonkeyPatch, outcome: Any) -> NotionGateway:
+    monkeypatch.setattr(NotionGateway, "_db_properties", lambda self: {})
+    monkeypatch.setattr(
+        NotionGateway, "_resolve_relation_ids", lambda self, prop, names: [{"id": "rel"}]
+    )
+
+    class _Client:
+        def __init__(self, auth: str) -> None:
+            self.pages = _Pages(outcome)
+
+    monkeypatch.setattr("app.notion_gateway.Client", _Client)
+    return NotionGateway()
+
+
+def _http_error(status: int) -> APIResponseError:
+    request = httpx.Request("POST", "https://api.notion.test/v1/pages")
+    response = httpx.Response(status, request=request)
+    return APIResponseError(response, "errore di prova", APIErrorCode.ValidationError)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _http_error(400),
+        _http_error(404),
+        _http_error(409),
+        _http_error(429),
+        httpx.ConnectError("nessuna connessione"),
+    ],
+)
+def test_certain_create_failures_keep_their_type(monkeypatch: MonkeyPatch, error: Any) -> None:
+    gateway = _gateway_with(monkeypatch, error)
+
+    with pytest.raises(type(error)) as info:
+        gateway.save_transaction(_tx("Hype", outcome=True))
+
+    assert not isinstance(info.value, UncertainWriteError)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RequestTimeoutError(),
+        httpx.ReadTimeout("lettura scaduta"),
+        httpx.RemoteProtocolError("connessione chiusa"),
+        _http_error(500),
+        _http_error(502),
+        _http_error(503),
+    ],
+)
+def test_uncertain_create_failures_become_uncertain_write_error(
+    monkeypatch: MonkeyPatch, error: Any
+) -> None:
+    gateway = _gateway_with(monkeypatch, error)
+
+    with pytest.raises(UncertainWriteError) as info:
+        gateway.save_transaction(_tx("Hype", outcome=True))
+
+    assert info.value.__cause__ is error
+
+
+def test_unreadable_create_response_is_uncertain(monkeypatch: MonkeyPatch) -> None:
+    gateway = _gateway_with(monkeypatch, {"object": "page"})
+
+    with pytest.raises(UncertainWriteError):
+        gateway.save_transaction(_tx("Hype", outcome=True))
+
+
+PAGE_ID = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        ({"id": PAGE_ID, "archived": True, "in_trash": False}, True),
+        ({"id": PAGE_ID, "archived": False, "in_trash": True}, True),
+        ({"id": PAGE_ID, "in_trash": True}, True),
+        ({"id": PAGE_ID, "archived": False, "in_trash": False}, False),
+        ({"id": PAGE_ID}, False),
+    ],
+)
+def test_is_page_trashed_reads_the_page(
+    monkeypatch: MonkeyPatch, page: dict[str, Any], expected: bool
+) -> None:
+    gateway = _gateway_with(monkeypatch, page)
+
+    assert gateway.is_page_trashed(f"https://www.notion.so/Prova-{PAGE_ID}") is expected
+    assert cast(Any, gateway.client).pages.retrieved == [PAGE_ID]
+
+
+def test_is_page_trashed_propagates_read_errors(monkeypatch: MonkeyPatch) -> None:
+    gateway = _gateway_with(monkeypatch, _http_error(404))
+
+    with pytest.raises(APIResponseError):
+        gateway.is_page_trashed(f"https://www.notion.so/Prova-{PAGE_ID}")

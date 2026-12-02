@@ -557,11 +557,60 @@ def _edited(text: str, user_id: int = OWNER_ID, chat_type: str = "private") -> d
     return {"edited_message": {**_message(text, user_id, chat_type), "edit_date": 10}}
 
 
-def test_owner_edited_message_saves_nothing_and_explains(closed_to_strangers: Harness) -> None:
-    fake_bot = closed_to_strangers.process(_edited("caffe 3 euro con Conto Prova"))
+class SavingService(SpyService):
+    """Servizio finto che registra ogni messaggio come un trasferimento (niente riga di stato)."""
 
-    assert closed_to_strangers.service.calls == []
-    assert closed_to_strangers.gateways_opened == 0
+    def __init__(self) -> None:
+        super().__init__()
+        self.duplicate_next = False
+        self.undo_result: list[Any] = []
+
+    async def process_text(self, text: str, chat_id: int | None = None) -> Any:
+        from app.finance_service import ProcessResult, SavedTransaction
+
+        self.calls.append(("process_text", text, chat_id))
+        tx = NotionTx(
+            description=text,
+            amount=Decimal("40"),
+            date=dt.date(2026, 11, 10),
+            account="Conto Prova",
+            outcome_categories=["Prelievo"],
+        )
+        saved = [SavedTransaction(tx=tx, url="https://notion.test/p1", kind="outcome")]
+        duplicate, self.duplicate_next = self.duplicate_next, False
+        self.undo_result = saved
+        return ProcessResult(saved=saved, parser="rules", duplicate=duplicate, plan_kind="transfer")
+
+    async def undo_last(self, chat_id: int | None) -> list[Any]:
+        self.calls.append(("undo_last", chat_id))
+        return self.undo_result
+
+
+def _send_new(harness: Harness, text: str, message_id: int) -> FakeBot:
+    return harness.process({"message": {**_message(text, OWNER_ID), "message_id": message_id}})
+
+
+def _edit(harness: Harness, text: str, message_id: int) -> FakeBot:
+    data = _edited(text)
+    data["edited_message"]["message_id"] = message_id
+    return harness.process(data)
+
+
+@pytest.fixture
+def saving(closed_to_strangers: Harness) -> Harness:
+    closed_to_strangers.service = SavingService()
+    closed_to_strangers.app.bot_data["finance_service"] = closed_to_strangers.service
+    return closed_to_strangers
+
+
+def test_owner_edited_message_saves_nothing_and_explains(saving: Harness) -> None:
+    _send_new(saving, "prelievo 40", 5)
+    calls_before = list(saving.service.calls)
+
+    fake_bot = _edit(saving, "prelievo 50", 5)
+
+    assert saving.service.calls == calls_before
+    assert saving.gateways_opened == 0
     assert [sent["text"] for sent in fake_bot.sent] == [bot.EDITED_MESSAGE_TEXT]
     assert fake_bot.sent[0]["chat_id"] == PRIVATE_CHAT_ID
     # La risposta cita il messaggio modificato.
@@ -570,6 +619,63 @@ def test_owner_edited_message_saves_nothing_and_explains(closed_to_strangers: Ha
         "Ho visto la modifica, ma non cambio le spese già salvate. Per correggere usa /annulla e "
         "riscrivi la spesa." in bot.EDITED_MESSAGE_TEXT
     )
+
+
+def test_edit_of_a_message_that_is_not_the_last_saved_does_not_suggest_undo(
+    saving: Harness,
+) -> None:
+    _send_new(saving, "prelievo 40", 5)
+    _send_new(saving, "prelievo 60", 6)
+
+    older = _edit(saving, "prelievo 45", 5)
+    latest = _edit(saving, "prelievo 65", 6)
+
+    assert [sent["text"] for sent in older.sent] == [bot.EDITED_NOT_LAST_TEXT]
+    assert older.sent[0]["reply_parameters"].message_id == 5
+    assert "a mano" in bot.EDITED_NOT_LAST_TEXT
+    assert bot.EDITED_NOT_LAST_TEXT != bot.EDITED_MESSAGE_TEXT
+    assert [sent["text"] for sent in latest.sent] == [bot.EDITED_MESSAGE_TEXT]
+
+
+def test_edit_of_a_never_saved_message_does_not_suggest_undo(closed_to_strangers: Harness) -> None:
+    fake_bot = _edit(closed_to_strangers, "caffe 3 euro con Conto Prova", 5)
+
+    assert closed_to_strangers.service.calls == []
+    assert [sent["text"] for sent in fake_bot.sent] == [bot.EDITED_NOT_LAST_TEXT]
+
+
+def test_duplicate_does_not_change_the_last_saved_message(saving: Harness) -> None:
+    _send_new(saving, "prelievo 40", 5)
+    saving.service.duplicate_next = True  # type: ignore[attr-defined]
+    _send_new(saving, "prelievo 40", 6)
+
+    assert [s["text"] for s in _edit(saving, "x", 5).sent] == [bot.EDITED_MESSAGE_TEXT]
+    assert [s["text"] for s in _edit(saving, "x", 6).sent] == [bot.EDITED_NOT_LAST_TEXT]
+
+
+def test_after_undo_the_edit_no_longer_suggests_undo(saving: Harness) -> None:
+    _send_new(saving, "prelievo 40", 5)
+    _send_new(saving, "/annulla", 6)
+
+    assert [s["text"] for s in _edit(saving, "x", 5).sent] == [bot.EDITED_NOT_LAST_TEXT]
+
+
+def test_fresh_incomplete_transfer_is_the_undo_target(closed_to_strangers: Harness) -> None:
+    closed_to_strangers.app.bot_data["finance_service"] = IncompleteTransferService()
+    _send_new(closed_to_strangers, "prelievo 40", 5)
+
+    fake_bot = _edit(closed_to_strangers, "prelievo 45", 5)
+
+    assert [sent["text"] for sent in fake_bot.sent] == [bot.EDITED_MESSAGE_TEXT]
+
+
+def test_repeated_incomplete_transfer_is_not_the_undo_target(closed_to_strangers: Harness) -> None:
+    closed_to_strangers.app.bot_data["finance_service"] = IncompleteTransferService(repeated=True)
+    _send_new(closed_to_strangers, "prelievo 40", 5)
+
+    fake_bot = _edit(closed_to_strangers, "prelievo 45", 5)
+
+    assert [sent["text"] for sent in fake_bot.sent] == [bot.EDITED_NOT_LAST_TEXT]
 
 
 @pytest.mark.parametrize(
@@ -600,6 +706,10 @@ def test_owner_new_message_still_reaches_the_service(closed_to_strangers: Harnes
 
 
 class IncompleteTransferService(SpyService):
+    def __init__(self, repeated: bool = False) -> None:
+        super().__init__()
+        self.repeated = repeated
+
     async def process_text(self, text: str, chat_id: int | None = None) -> Any:
         from app.finance_service import SavedTransaction, TransferIncompleteError
 
@@ -612,7 +722,8 @@ class IncompleteTransferService(SpyService):
             outcome_categories=["Prelievo"],
         )
         url = "https://www.notion.so/Prelievo_di_prova-0123456789abcdef0123456789abcdef"
-        raise TransferIncompleteError([SavedTransaction(tx=tx, url=url, kind="outcome")])
+        leftover = [SavedTransaction(tx=tx, url=url, kind="outcome")]
+        raise TransferIncompleteError(leftover, repeated=self.repeated)
 
 
 def test_incomplete_transfer_reply_is_plain_text_with_the_link(
