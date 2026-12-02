@@ -532,6 +532,25 @@ regola `UNKNOWN`, come prima.
   risponde solo all'utente in allowlist in chat privata, quindi il nome della busta si puo
   mostrare; i messaggi di `InvalidDataError` non contengono mai importi.
 
+## Velocita Della Riga Di Stato (2026-12-02)
+
+Blocco `status-speed` (dettagli e misure nel checkpoint). Decisioni:
+
+- **Cache solo per la riga di stato**: gateway (schema e titoli delle relation), budget e buste per
+  al massimo 10 minuti (`STATUS_CACHE_TTL_SECONDS`), mai le transazioni del mese. In cambio la riga
+  di stato puo usare per al massimo 10 minuti budget, colonne o titoli vecchi dopo una modifica in
+  Notion; una categoria **nuova** si vede subito (un id sconosciuto fa rileggere i titoli). Se la
+  rilettura scopre una categoria o un conto rinominati, la lettura e "dati non validi, riprova"
+  (mai conti con titoli misti).
+- **`/budget` e `/report` senza cache**: gateway nuovo a ogni comando, chiuso alla fine, cosi
+  vedono subito ogni modifica. Tutte le letture dei DB relazionati chiedono a Notion solo le
+  property necessarie (`filter_properties`), con rilettura completa se Notion ne omette una.
+- **Spese ravvicinate**: il bot ricorda per 5 minuti le righe salvate per chat e la riga di stato le
+  aggiunge a quelle lette da Notion se mancano (vale la versione di Notion). `/annulla` le toglie;
+  nessuna riga di stato parte se una spesa contata e stata annullata, se un `/annulla` e in corso o
+  e stato tentato (anche fallito) dopo la programmazione, ne se e stata programmata da piu di 3
+  minuti.
+
 ## Domande Aperte
 
 1. **Categorie Notion nuove**: chiusa per ora (`Poker` e `Apparamento` create; il resto con i tag).
@@ -571,7 +590,8 @@ in corso in [`CHECKPOINT.md`](CHECKPOINT.md))
    `expense` e regole mensili di limite che contano la riga, valori sul mese della data della
    spesa con una sola query del mese, riga appena salvata aggiunta se Notion non la restituisce
    ancora, stesse restrizioni di accesso di `/budget` (anche niente chat Business), nessuna riga
-   per una spesa annullata con `/annulla` durante il calcolo.
+   per una spesa annullata con `/annulla` durante il calcolo Dal blocco `status-speed`: cache di 10 minuti
+   e spese recenti della chat (sezione "Velocita Della Riga Di Stato").
 9. Buste virtuali (DB `Accantonamenti`, tipo `sinking`, risparmio libero al netto delle quote).
    Decisioni del passo in "Decisioni Del Passo 9" (sezione Accantonamenti).
 

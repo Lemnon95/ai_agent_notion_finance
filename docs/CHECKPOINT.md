@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-02 (blocco `transfer-atomic` su branch, da verificare e mergiare)
+**Ultimo aggiornamento:** 2026-12-02 (blocco `status-speed` su branch, da verificare e mergiare)
 
 ## Dove Siamo
 
@@ -14,8 +14,9 @@ esistente. **Phase 1 completa al 2026-12-01: passi 1–9 in `main`** (pushati da
 `make check` verde (648 test). Punti aperti in ordine di priorita nella sezione "Punti Aperti";
 la Phase 2 dipende dalla decisione sull'hosting. Dopo la Phase 1: blocco `allowlist-all` (punto
 aperto 1) e blocco `report-integrity` (punto aperto 2) in `main` locale (non ancora pushati al
-2026-12-02); blocco `transfer-atomic` (punti aperti 1 e 3) sul branch `feat/transfer-atomic`, `make
-check` verde (851 test), non ancora in `main`.
+2026-12-02); blocco `transfer-atomic` (punti aperti 1 e 3) in `main` locale; blocco `status-speed`
+(punti aperti 4, 5 e 7) sul branch `feat/status-speed`, `make check` verde (924 test), non ancora in
+`main`.
 
 Fatto il 2026-11-30:
 
@@ -346,6 +347,72 @@ Chiude i punti aperti 1 (messaggi modificati) e 3 (trasferimenti a due righe).
   il controllo del cestino e il nuovo salvataggio non e visto.
 - **Per l'utente**: dopo il merge **riavviare il bot**.
 
+## Dopo Phase 1 – Blocco status-speed
+
+Fatto il 2026-12-02 sul branch `feat/status-speed` (merge dall'orchestratore principale). Chiude i
+punti aperti 4, 5 e 7.
+
+- **Velocita** (punto 4): la riga di stato usa una sola `CachedReportGateway`
+  (`app/report_cache.py`, `bot_data["status_gateway"]`) con scadenza `STATUS_CACHE_TTL_SECONDS`
+  (600 s): gateway (schema e titoli delle relation), budget delle categorie e buste; le transazioni
+  del mese mai in cache. Lock per tutta la durata di ogni lettura (thread di `asyncio.to_thread`);
+  un errore scarta tutto; chiusa allo spegnimento del bot (`_post_shutdown`). Nel gateway: letture
+  dei DB relazionati con `filter_properties` (solo titolo; per i budget `Name` e `Budget`, con
+  rilettura completa se Notion ne omette uno), titoli `Outcome` presi dalla lettura dei budget, un
+  id di relation sconosciuto fa rileggere i titoli del DB una volta per query (poi tutte le righe si
+  riconvertono con i titoli nuovi); se la rilettura mostra un titolo **cambiato** per un id gia noto
+  (categoria o conto rinominati) la lettura fallisce con `InvalidDataError` ("riprova"): riga di
+  stato muta e cache scartata, `/report` dice "Dati in Notion non validi"; il tentativo dopo e
+  coerente. Misura reale in sola lettura (spesa inventata in memoria, nessuna
+  scrittura): **prima circa 11 s** (10 chiamate Notion); **dopo circa 3,2–3,8 s a cache fredda**
+  (9 chiamate, le letture filtrate sono molto piu rapide) e **circa 0,8–1,1 s a cache calda** (solo la
+  query del mese, 2 pagine). Testi della riga di stato (15 spese inventate) e JSON di `month_check`
+  (novembre e dicembre 2026) identici a `main`.
+- **`/budget` e `/report`** (scelta): restano con un gateway nuovo a ogni comando, perche devono
+  vedere subito budget, colonne e categorie cambiati; beneficiano comunque delle letture filtrate.
+  `load_month_report` ora chiude il gateway che apre (`close_gateway`), anche per `month_check`.
+- **Spese ravvicinate** (punto 5): `app/recent_saves.py` (`RecentSaves`, 300 s, massimo 50 per
+  chat, `bot_data["recent_saves"]`) ricorda ogni riga salvata da un messaggio non duplicato (anche
+  entrate e le due righe di un trasferimento); la riga di stato le aggiunge alle righe lette da
+  Notion se mancano (deduplica per id pagina; vale la versione di Notion, anche se letta nel giorno
+  di margine fuori dal mese). `/annulla` le toglie; un `/annulla` fallito (esito incerto) svuota le
+  spese recenti della chat. Se Notion mostra gia la spesa appena salvata con una data fuori dal mese
+  (o senza data), niente stato.
+- **Garanzia di `/annulla`**: nessuna riga di stato che conta una spesa annullata. Lo stato non parte
+  se la spesa o una delle righe recenti contate e stata annullata, se un `/annulla` e in corso in
+  **qualunque** chat, o se un **qualunque** tentativo di `/annulla` (riuscito o fallito,
+  `bot_data["last_undo_at"]`) e avvenuto dopo la sua programmazione (il calcolo puo aver letto da
+  Notion una spesa salvata dopo: scelta prudente, puo tacere uno stato giusto). Memoria limitata: `undone_urls` e ora URL ->
+  istante, potato a `UNDONE_URLS_TTL_SECONDS` (600 s); uno stato programmato da piu di
+  `STATUS_MAX_AGE_SECONDS` (180 s) non si invia piu (invariante TTL > eta massima). Le altre strutture
+  in `bot_data` sono limitate per costruzione (una voce per chat autorizzata).
+- **Minori** (punto 7): errori di validazione del TOML senza il valore respinto (importi, `type`,
+  tag sconosciuti: si nomina la chiave o la lista); client HTTP chiuso per report, cache e anche se
+  fallisce la lettura dello schema nel costruttore. Il JSON di `month_check` con le chiavi delle
+  buste sempre presenti resta cosi: **chiuso per decisione** (schema stabile).
+- Test: `tests/test_status_speed.py` (73 test).
+- Worker DeepSeek: 2 run (gateway, cache, memoria recente, servizi: 33 passi, circa 0,025 $; bot:
+  23 passi, circa 0,019 $), nessun test toccato. Review Codex: 3 P1, 3 P2, 1 P3. Corretti
+  dall'orchestratore (test prima): annullamento di una spesa successiva durante il calcolo, spesa
+  recente spostata fuori dal mese, titoli misti dopo una rilettura, letture filtrate senza `Name`,
+  tag ripetuti negli errori TOML, client non chiuso nel costruttore. Non corretto per scelta (P1):
+  la cache puo mostrare per al massimo 10 minuti schema, budget o titoli vecchi. Ricontrollo: 3 P1,
+  2 P2; chiusi dall'orchestratore senza terzo ricontrollo (test prima) `/annulla` fallito o in
+  un'altra chat, spesa appena salvata spostata fuori dal mese in Notion, categoria rinominata vista
+  durante la rilettura dei titoli (ora errore di dati, non conti misti). Non corretto il P2 sull'id
+  di una regola con prefisso riservato ripetuto nell'errore TOML (e il nome della regola, serve per
+  trovarla; non e un valore).
+- Rischi residui accettati: dopo una modifica della struttura in Notion (colonna rinominata,
+  categoria o conto rinominati o cestinati, budget cambiato) la riga di stato puo usare la versione
+  precedente per al massimo 10 minuti (`/budget` e `/report` vedono subito); una spesa recente
+  cestinata a mano, o spostata oltre il giorno di margine, entro 5 minuti puo ancora essere contata;
+  la scadenza della cache fra la lettura dei budget e la query del mese puo mescolare budget vecchi e
+  titoli nuovi (millisecondi, una volta ogni 10 minuti); una categoria rinominata **senza** che
+  compaiano id nuovi resta col vecchio nome (coerente coi budget in cache) fino alla scadenza;
+  modifica manuale nei secondi del calcolo (gia accettata). Le correzioni del ricontrollo non sono
+  state riviste da Codex.
+- **Per l'utente**: dopo il merge **riavviare il bot**. Nessuna nuova voce di configurazione.
+
 ## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
 
 Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra. Verificati sul codice dalla
@@ -359,11 +426,11 @@ review Codex della documentazione del 2026-12-01.
 3. ~~Trasferimenti a due righe non atomici~~: **chiuso** dal blocco `transfer-atomic` (sezione
    sopra), con i rischi residui elencati li (arresto del bot durante una scrittura, esito incerto
    senza blocco, stato solo in memoria).
-4. **Riga di stato lenta** (circa 11 s dopo la conferma: gateway nuovo e risoluzione delle
-   relation). Possibile cache per sessione di budget e titoli delle relation.
-5. **Riga di stato con due spese ravvicinate**: se Notion non mostra ancora nessuna delle due, la
-   seconda puo sottostimare il conteggio; una modifica manuale della pagina in Notion nei secondi
-   del calcolo puo dare uno stato basato sui dati salvati.
+4. ~~Riga di stato lenta~~: **chiuso** dal blocco `status-speed` (circa 1 s a cache calda, 3–4 s a
+   cache fredda); resta la cache di 10 minuti per schema, budget e titoli (sezione sopra).
+5. ~~Riga di stato con due spese ravvicinate~~: **chiuso** dal blocco `status-speed` (memoria delle
+   spese recenti). Restano accettati: modifica manuale della pagina in Notion nei secondi del calcolo
+   o, per una spesa recente, cestino a mano entro 5 minuti.
 6. **Report, casi rari**: abbinamento greedy dei trasferimenti (piu categorie di trasferimento
    sulla stessa riga; piu coppie uguali ai bordi di mesi adiacenti); il ribasamento di una busta
    riscrive la classificazione dei mesi passati (i pagamenti del ciclo chiuso tornano spese);
@@ -373,11 +440,9 @@ review Codex della documentazione del 2026-12-01.
    tag senza anomalia; filtro Notion con confini UTC per righe con orario inserite a mano (inizio
    anno); righe senza data non contate nel testo quando il report e `UNKNOWN` (review
    `report-integrity`).
-7. **Minori**: ~~"Notion non raggiungibile" con una busta malformata~~ (chiuso da
-   `report-integrity`); un errore di validazione del TOML puo ripetere su stderr il valore respinto (solo
-   terminale locale); il client HTTP del gateway dei report non viene chiuso esplicitamente;
-   `undone_urls` cresce in memoria fino al riavvio; il JSON di `month_check` ha sempre le chiavi
-   delle buste.
+7. ~~Minori~~: **chiusi** (`report-integrity` per la busta malformata; `status-speed` per i valori
+   del TOML, il client HTTP del report e `undone_urls`). Il JSON di `month_check` con le chiavi delle
+   buste sempre presenti resta cosi per decisione (schema stabile).
 8. **Rinviati dal design**: saldo della busta nella riga di stato dopo un pagamento collegato,
    comando `/accantonamenti`, relation `Accantonamento` compilata dall'LLM.
 9. **Dati**: una riga di interessi di ottobre 2026 non registrata (buco accettato: tocca il
@@ -386,7 +451,7 @@ review Codex della documentazione del 2026-12-01.
 
 ## Prossimi Passi Possibili
 
-- Merge di `feat/transfer-atomic` dopo la verifica dell'orchestratore principale.
+- Merge di `feat/status-speed` dopo la verifica dell'orchestratore principale.
 - Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
   `Subscriptions` e notifiche programmate con deduplica.
 - Domande aperte del design (rimborsi, storage per Phase 2–3, schema del DB `Subscriptions`).
@@ -442,6 +507,7 @@ rimborsi (riducono la categoria o restano entrate), hosting, storage per Phase 2
   `.venv` del repo principale (dal worktree: `../../../.venv/bin/python -m pytest`, idem `mypy`,
   `ruff`, `black`).
 - Il bot carica la tassonomia all'avvio: nuove categorie Notion richiedono un riavvio per il
-  salvataggio delle spese (i report aprono un gateway nuovo e le vedono subito).
+  salvataggio delle spese (i report aprono un gateway nuovo e le vedono subito; la riga di stato
+  usa una cache di 10 minuti ma rilegge i titoli quando incontra un id sconosciuto).
 - `StoredTx`, campi mancanti: `amount`/`date`/`url` `None`, `name` stringa vuota, relation tuple
   vuote, `unresolved_relations` dict vuoto.
