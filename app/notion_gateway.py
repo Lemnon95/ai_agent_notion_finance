@@ -521,6 +521,20 @@ class NotionGateway:
             moment = moment.astimezone(LOCAL_TZ)
         return moment.date()
 
+    @classmethod
+    def _page_in_period(
+        cls, page: dict[str, Any], start: dt.date, end: dt.date, include_undated: bool
+    ) -> bool:
+        """Vero se la data locale e tra ``start`` ed ``end`` (senza data: se richiesta)."""
+        props = cast(dict[str, Any], page.get("properties", {}))
+        date_obj = cast(
+            dict[str, Any] | None, cast(dict[str, Any], props.get("Date") or {}).get("date")
+        )
+        raw = cast(str | None, (date_obj or {}).get("start"))
+        if not raw:
+            return include_undated
+        return start <= cls._parse_notion_date(raw) <= end
+
     def _resolve_titles(self, db_id: str, ids: list[str]) -> tuple[list[str], list[str]]:
         """Risolve gli id con i titoli gia in cache, senza toccare Notion."""
         id_titles = self._id_title_cache.get(db_id, {})
@@ -608,15 +622,21 @@ class NotionGateway:
         Sola lettura. Le righe senza `Amount` restano con ``amount=None``. Le righe senza `Date`
         non rientrano nel filtro per data: con ``include_undated=True`` vengono aggiunte comunque
         (con ``date=None``), per poterle segnalare.
+
+        Il filtro di Notion su una data con orario puo usare il confine UTC: una riga inserita a
+        mano alle 00:30 dell'1/1 a Roma e ancora il 31/12 in UTC. Per questo la query parte dal
+        giorno prima di ``start`` e i confini esatti si applicano poi sulla data locale
+        (``Europe/Rome``); la fine non serve allargarla, perche Roma e avanti rispetto a UTC.
         """
         if start > end:
             raise ValueError(f"Intervallo non valido: {start} > {end}")
         self._fresh_title_dbs.clear()
         self._titles_renamed = False
         self._require_tx_schema()
+        query_start = start - dt.timedelta(days=1)
         flt: dict[str, Any] = {
             "and": [
-                {"property": "Date", "date": {"on_or_after": start.isoformat()}},
+                {"property": "Date", "date": {"on_or_after": query_start.isoformat()}},
                 {"property": "Date", "date": {"on_or_before": end.isoformat()}},
             ]
         }
@@ -642,6 +662,9 @@ class NotionGateway:
             cursor = _next_cursor(q)
             if cursor is None:
                 break
+        # Confini esatti sulla data locale, prima di convertire (e risolvere le relation di) righe
+        # che non fanno parte del periodo.
+        pages = [page for page in pages if self._page_in_period(page, start, end, include_undated)]
         out = [self._stored_tx_from_page(page) for page in pages]
         # Titoli letti o riletti durante la conversione (categoria nuova o rinominata): le righe
         # gia convertite potrebbero avere i titoli vecchi, quindi si riconverte tutto con quelli
