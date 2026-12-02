@@ -125,8 +125,10 @@ Optional variables:
 - `ENVIRONMENT`
 - `RULE_PARSER_MODE`: `conservative` by default, or `balanced`
 - `DEFAULT_ACCOUNT`: account used when a message names none; must exist in Notion
-- `TELEGRAM_ALLOWED_USER_IDS`: comma-separated Telegram user ids allowed to use `/budget` and
-  `/report` (private chat only); empty disables both commands, which then reply with the caller's id
+- `TELEGRAM_ALLOWED_USER_IDS`: comma-separated Telegram user ids allowed to use the bot at all
+  (expenses, `/start`, `/annulla`, `/budget`, `/report`), private chats only, never Telegram
+  Business or guest chats; empty closes the bot to everyone (startup WARNING) and the reply shows
+  the caller's id. Groups, channels, Business and guest chats get no reply
 
 Do not commit `.env`.
 

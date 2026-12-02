@@ -140,8 +140,14 @@ Variabili opzionali:
 - `ENVIRONMENT` default: `local`
 - `RULE_PARSER_MODE` default: `conservative`; usare `balanced` per fidarsi di piu del parser
   regolistico.
-- `TELEGRAM_ALLOWED_USER_IDS`: id utente Telegram separati da virgola che possono usare `/budget`
-  e `/report` (solo chat privata); vuoto = comandi disattivati, la risposta mostra l'id di chi scrive.
+- `TELEGRAM_ALLOWED_USER_IDS`: id utente Telegram separati da virgola ammessi a **tutto** il bot
+  (registrazione, `/start`, `/annulla`, `/budget`, `/report`, riga di stato), solo in chat privata
+  e mai in chat Telegram Business o guest; vuoto = bot chiuso per tutti (log WARNING all'avvio), la
+  risposta mostra l'id di chi scrive. Il controllo e un unico `TypeHandler` nel gruppo `-1`
+  (`access_guard` in `app/telegram_bot.py`) che ferma l'update con `ApplicationHandlerStop`; passano
+  solo `message`, `edited_message` e `callback_query`. Il rifiuto parte in un task (al massimo
+  `MAX_PENDING_REFUSALS` alla volta); callback rifiutate chiuse senza testo; in gruppi, canali e
+  chat Business o guest il bot tace. Un nuovo handler non deve stare in un gruppo minore di `-1`.
 - `DEFAULT_ACCOUNT`: account usato quando il messaggio non ne indica uno (l'LLM restituisce
   `null`). Deve esistere tra gli account Notion, altrimenti il bootstrap fallisce. Se assente, il
   bot chiede di specificare l'account.

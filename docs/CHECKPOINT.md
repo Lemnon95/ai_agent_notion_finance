@@ -5,14 +5,15 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-01 (Phase 1 completa: passi 1–9 in `main`)
+**Ultimo aggiornamento:** 2026-12-02 (blocco `allowlist-all` su branch, da verificare e mergiare)
 
 ## Dove Siamo
 
 Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole dentro il bot
 esistente. **Phase 1 completa al 2026-12-01: passi 1–9 in `main`** (pushati dall'utente),
 `make check` verde (648 test). Punti aperti in ordine di priorita nella sezione "Punti Aperti";
-la Phase 2 dipende dalla decisione sull'hosting.
+la Phase 2 dipende dalla decisione sull'hosting. Dopo la Phase 1: blocco `allowlist-all` (punto
+aperto 1) sul branch `feat/allowlist-all`, `make check` verde (716 test), non ancora in `main`.
 
 Fatto il 2026-11-30:
 
@@ -226,14 +227,47 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
   ribasare": aggiornare in Notion `Saldo iniziale`, `Data saldo iniziale` (a fine
   giornata, dopo i pagamenti) e la nuova `Scadenza`/`Importo previsto`.
 
+## Dopo Phase 1 – Blocco allowlist-all
+
+Fatto il 2026-12-02 sul branch `feat/allowlist-all` (merge dall'orchestratore principale).
+
+- **Regola**: `TELEGRAM_ALLOWED_USER_IDS` vale per **tutto** il bot (spese, `/start`, `/annulla`,
+  `/budget`, `/report`, callback, messaggi modificati): solo id in lista, solo chat private, mai
+  chat Telegram Business o guest (modalita guest: il bot citato in una chat fra due persone). Un
+  update rifiutato non raggiunge servizio, Notion o LLM.
+- **Un solo punto di controllo**: `access_guard` in `app/telegram_bot.py`, `TypeHandler(Update)`
+  bloccante nel gruppo `-1`; se rifiuta solleva sempre `ApplicationHandlerStop`, anche se il
+  controllo stesso fallisce (fail closed: in PTB un'altra eccezione farebbe proseguire ai gruppi
+  successivi). Passano solo `message`, `edited_message` e `callback_query`; gli altri tipi si
+  fermano in silenzio. Gli handler del gruppo 0 sono invariati (`/budget` e `/report` restano
+  `block=False`); i controlli `_refusal` di `/budget`, `/report` e riga di stato restano come
+  difesa in profondita. Un nuovo handler non va messo in un gruppo minore di `-1`.
+- **Risposte** (decisione): in chat privata non condivisa un rifiuto breve e generico
+  (`UNAUTHORIZED_TEXT`); lista vuota o assente = bot chiuso per tutti (`BOT_CLOSED_TEXT` con l'id
+  di chi scrive) e un WARNING all'avvio. In gruppi, canali e chat Business o guest **silenzio**
+  (in Business una risposta partirebbe a nome dell'utente verso l'altra persona). Callback
+  rifiutate chiuse con `answer()` senza testo. Il rifiuto parte in un task, al massimo
+  `MAX_PENDING_REFUSALS` (20) alla volta, cosi un estraneo non rallenta la coda del proprietario.
+- Test: `tests/test_access_guard.py` (68 test con update veri `Update.de_json` passati
+  all'`Application` reale, bot finto, servizio e gateway spia, spia dopo tutti gli handler).
+- Worker DeepSeek: 1 run, 43 passi, circa 0,020 $, nessun test toccato. Review Codex: 0 P1, 2 P2
+  (messaggi guest accettati come chat privata; rifiuto lento che trattiene la coda), 2 P3
+  (callback con messaggio inaccessibile che poteva saltare `answer()`; test che non provavano
+  l'arresto del dispatch). Tutti accettati e corretti dall'orchestratore, test prima; nessun
+  ricontrollo (nessun P1).
+- **Per l'utente**: prima di riavviare il bot verificare che `TELEGRAM_ALLOWED_USER_IDS=<proprio
+  id>` sia nel `.env`: senza, il bot ora rifiuta **anche la registrazione delle spese** (risponde
+  con l'id da aggiungere). Poi riavviare il bot.
+
 ## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
 
 Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra. Verificati sul codice dalla
 review Codex della documentazione del 2026-12-01.
 
-1. **Registrazione spese e `/annulla` aperti a chiunque scriva al bot** (preesistente): l'allowlist
-   `TELEGRAM_ALLOWED_USER_IDS` protegge solo `/budget`, `/report` e la riga di stato. Proposta:
-   estenderla a tutti gli handler. E il primo intervento consigliato.
+1. ~~Registrazione spese e `/annulla` aperti a chiunque scriva al bot~~: **chiuso** dal blocco
+   `allowlist-all` (sezione sopra). Resta, preesistente e fuori da quel blocco: un **messaggio
+   modificato** dal proprietario viene rielaborato come nuova spesa (il filtro di testo accetta
+   anche `edited_message`); da decidere se ignorare le modifiche o avvisare.
 2. **Report `OK` con dati incompleti in due casi**: (a) un id di categoria che il gateway non
    risolve diventa solo anomalia `unresolved_relations` e la riga esce dai totali se era la sua
    unica categoria; (b) la property `Budget` del DB `Outcome` mancante o di tipo diverso da
@@ -265,7 +299,8 @@ review Codex della documentazione del 2026-12-01.
 
 ## Prossimi Passi Possibili
 
-- Punto aperto 1 (allowlist su tutti gli handler).
+- Merge di `feat/allowlist-all` dopo la verifica dell'orchestratore principale.
+- Decidere cosa fare dei messaggi modificati (punto aperto 1).
 - Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
   `Subscriptions` e notifiche programmate con deduplica.
 - Domande aperte del design (rimborsi, storage per Phase 2–3, schema del DB `Subscriptions`).
@@ -281,8 +316,9 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
 
 ## In Attesa Dall'Utente
 
-- Aggiungere `TELEGRAM_ALLOWED_USER_IDS=<proprio id Telegram>` al `.env` (senza, `/budget`,
-  `/report` e la riga di stato restano spenti; `/budget` mostra l'id di chi scrive).
+- Aggiungere `TELEGRAM_ALLOWED_USER_IDS=<proprio id Telegram>` al `.env` (dopo il merge di
+  `allowlist-all`, senza questa voce il bot rifiuta tutto, anche le spese; la risposta mostra
+  l'id da aggiungere).
 - Riavviare il bot per caricare passi 2–9 e la categoria `AI`.
 - Da dicembre non registrare piu gli accantonamenti mensili (condominio, bollo, tagliando,
   assicurazione): le quote maturano da sole e una riga con quelle parole verrebbe letta come
