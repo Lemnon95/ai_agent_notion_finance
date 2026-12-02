@@ -4,9 +4,11 @@ Buste virtuali (accantonamenti e bankroll), motore puro.
 
 Logica pura e deterministica: legge ``StoredTx`` gia estratte e un ``Ledger`` gia costruito, non
 fa I/O e non chiama LLM. Una busta di accantonamento matura una quota per ogni mese successivo a
-quello della data saldo, fino al mese di scadenza incluso; il bankroll si muove solo con le righe
-di categoria ``Poker``. Niente float: solo ``Decimal`` e l'arrotondamento per riga del ledger
-(``cents``) o per eccesso al centesimo (``ceil_cent``).
+quello della data saldo, fino al mese di scadenza e fino al mese di chiusura inclusi; il bankroll
+si muove solo con le righe di categoria ``Poker``. Ogni riga del database e un ciclo della busta:
+la data ``Chiusa il`` chiude il ciclo e la storia dei mesi passati resta ferma. Niente float: solo
+``Decimal`` e l'arrotondamento per riga del ledger (``cents``) o per eccesso al centesimo
+(``ceil_cent``).
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from .records import StoredTx
 from .rules import contains_word
 
 EnvelopeKind = Literal["accantonamento", "bankroll"]
-EnvelopeFlag = Literal["uncovered", "to_rebase"]
+EnvelopeFlag = Literal["uncovered", "to_rebase", "closed"]
 
 # Codice usato dal report quando una riga ricade in piu buste: la riga conta solo nella prima.
 AMBIGUOUS_ENVELOPE = "ambiguous_envelope"
@@ -74,6 +76,7 @@ class Envelope:
     period_months: int | None = None
     manual_quota: Decimal | None = None
     keywords: tuple[str, ...] = ()
+    closed_on: dt.date | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -102,6 +105,11 @@ class Envelope:
             self._error("Data saldo iniziale", "anno fuori dall'intervallo 2000-2100")
         if self.due_date is not None and not 2000 <= self.due_date.year <= 2100:
             self._error("Scadenza", "anno fuori dall'intervallo 2000-2100")
+        if self.closed_on is not None:
+            if not 2000 <= self.closed_on.year <= 2100:
+                self._error("Chiusa il", "anno fuori dall'intervallo 2000-2100")
+            if self.closed_on < self.initial_date:
+                self._error("Chiusa il", "precede la data saldo iniziale")
         for keyword in self.keywords:
             if not keyword.strip():
                 self._error("Parole chiave", "voce vuota")
@@ -183,6 +191,10 @@ def quota_in_month(envelope: Envelope, year: int, month: int) -> Decimal:
         envelope.due_date.year, envelope.due_date.month
     ):
         return ZERO
+    if envelope.closed_on is not None and current > _month_index(
+        envelope.closed_on.year, envelope.closed_on.month
+    ):
+        return ZERO
     return quota
 
 
@@ -198,31 +210,98 @@ def quotas_in_months(
     return total
 
 
+def cycles_in_period(
+    envelopes: Iterable[Envelope], start: dt.date, end: dt.date
+) -> tuple[Envelope, ...]:
+    """
+    Cicli mostrati nel periodo ``[start, end]``, in ordine di nome, data saldo e ``page_id``.
+
+    Un ciclo compare se inizia entro ``end`` e non e gia chiuso prima di ``start``: nel mese di
+    chiusura compaiono cosi sia il ciclo vecchio sia quello nuovo (il vecchio prima).
+    """
+    shown = [
+        envelope
+        for envelope in envelopes
+        if envelope.initial_date <= end
+        and (envelope.closed_on is None or envelope.closed_on >= start)
+    ]
+    return tuple(
+        sorted(
+            shown,
+            key=lambda envelope: (
+                envelope.name.casefold(),
+                envelope.initial_date,
+                envelope.page_id,
+            ),
+        )
+    )
+
+
+def _cycles_by_start(envelopes: Iterable[Envelope]) -> list[Envelope]:
+    """Cicli ordinati per data saldo, chiusura (``None`` come infinito) e ``page_id``."""
+    return sorted(
+        envelopes,
+        key=lambda envelope: (
+            envelope.initial_date,
+            envelope.closed_on or dt.date.max,
+            envelope.page_id,
+        ),
+    )
+
+
+def _validate_non_overlapping(cycles: Sequence[Envelope], *, label: str | None) -> None:
+    """
+    Controlla che i cicli non si sovrappongano e che al massimo uno sia aperto.
+
+    Con ``label`` ``None`` i cicli hanno tutti lo stesso nome (casefold) e i messaggi nominano la
+    busta; con ``label == "bankroll"`` valgono per tutti i bankroll, anche con nomi diversi.
+    """
+    opens = [cycle for cycle in cycles if cycle.closed_on is None]
+    if len(opens) > 1:
+        names = ", ".join(cycle.name for cycle in opens)
+        if label == "bankroll":
+            raise InvalidDataError(f"Piu di una busta bankroll aperta: {names}")
+        raise InvalidDataError(f"Piu di un ciclo aperto per la busta '{cycles[0].name}': {names}")
+    ordered = _cycles_by_start(cycles)
+    for current, following in zip(ordered, ordered[1:], strict=False):
+        if current.closed_on is not None and current.closed_on <= following.initial_date:
+            continue
+        names = f"{current.name} ({current.initial_date.isoformat()}) e {following.name}"
+        if label == "bankroll":
+            raise InvalidDataError(f"Cicli bankroll sovrapposti: {names}")
+        raise InvalidDataError(f"Cicli sovrapposti per la busta '{cycles[0].name}': {names}")
+
+
 def validate_envelopes(envelopes: Sequence[Envelope]) -> None:
-    """Nomi unici (casefold) e al massimo un bankroll nell'insieme delle buste."""
-    by_name: dict[str, Envelope] = {}
-    bankrolls: list[Envelope] = []
+    """
+    Valida i cicli delle buste: nessuna sovrapposizione e al massimo un ciclo aperto.
+
+    Cicli con lo stesso nome (casefold) sono ammessi solo se non si sovrappongono e con lo stesso
+    tipo; un buco fra i cicli e ammesso. Tutti i bankroll, anche con nomi diversi, non devono
+    sovrapporsi e al massimo uno puo essere aperto.
+    """
+    by_name: dict[str, list[Envelope]] = {}
     for envelope in envelopes:
-        key = envelope.name.casefold()
-        if key in by_name:
-            raise InvalidDataError(
-                f"Buste con lo stesso nome: '{envelope.name}' e '{by_name[key].name}'"
-            )
-        by_name[key] = envelope
-        if envelope.kind == "bankroll":
-            bankrolls.append(envelope)
-    if len(bankrolls) > 1:
-        names = ", ".join(envelope.name for envelope in bankrolls)
-        raise InvalidDataError(f"Piu di una busta bankroll: {names}")
+        by_name.setdefault(envelope.name.casefold(), []).append(envelope)
+    for group in by_name.values():
+        if len({envelope.kind for envelope in group}) > 1:
+            raise InvalidDataError(f"Buste con lo stesso nome e tipi diversi: '{group[0].name}'")
+    bankrolls = [envelope for envelope in envelopes if envelope.kind == "bankroll"]
+    if bankrolls:
+        _validate_non_overlapping(bankrolls, label="bankroll")
+    for group in by_name.values():
+        if group[0].kind != "bankroll":
+            _validate_non_overlapping(group, label=None)
 
 
 def matching_envelopes(tx: StoredTx, envelopes: Iterable[Envelope]) -> tuple[Envelope, ...]:
     """
     Accantonamenti a cui la riga puo essere attribuita, ordinati per nome e ``page_id``.
 
-    Serve una data strettamente dopo la data saldo e almeno una parola chiave (parola intera) nel
-    ``name``. Il bankroll non si collega per parole chiave. La prima voce e quella a cui la riga
-    viene attribuita; piu di una e un'ambiguita che il report segnala.
+    Serve una data strettamente dopo la data saldo (e non oltre l'eventuale chiusura) e almeno una
+    parola chiave (parola intera) nel ``name``. Il bankroll non si collega per parole chiave. La
+    prima voce e quella a cui la riga viene attribuita; piu di una e un'ambiguita che il report
+    segnala.
     """
     # Serve una direzione (Outcome o Income): una riga senza categoria resta non classificata.
     if tx.date is None or not (tx.outcome_categories or tx.income_categories):
@@ -232,6 +311,7 @@ def matching_envelopes(tx: StoredTx, envelopes: Iterable[Envelope]) -> tuple[Env
         for envelope in envelopes
         if envelope.kind == "accantonamento"
         and tx.date > envelope.initial_date
+        and (envelope.closed_on is None or tx.date <= envelope.closed_on)
         and any(contains_word(tx.name, keyword) for keyword in envelope.keywords)
     ]
     return tuple(sorted(matches, key=lambda envelope: (envelope.name.casefold(), envelope.page_id)))
@@ -266,6 +346,7 @@ class EnvelopeReport:
     balance: Decimal
     flags: tuple[EnvelopeFlag, ...]
     page_ids: tuple[str, ...]
+    closed_on: dt.date | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Rappresentazione JSON-friendly: date ISO, ``Decimal`` come stringhe, tuple come liste."""
@@ -290,13 +371,15 @@ class EnvelopeReport:
 
 
 def _accrued(envelope: Envelope, end: dt.date) -> Decimal:
-    """Quote maturate dal mese dopo la data saldo fino a ``end`` (mai oltre la scadenza)."""
+    """Quote maturate dal mese dopo la data saldo fino a ``end`` (mai oltre scadenza o chiusura)."""
     if envelope.kind == "bankroll":
         return ZERO
     start_index = _month_index(envelope.initial_date.year, envelope.initial_date.month) + 1
     end_index = _month_index(end.year, end.month)
     if envelope.due_date is not None:
         end_index = min(end_index, _month_index(envelope.due_date.year, envelope.due_date.month))
+    if envelope.closed_on is not None:
+        end_index = min(end_index, _month_index(envelope.closed_on.year, envelope.closed_on.month))
     total = ZERO
     with localcontext(_CONTEXT):
         for index in range(start_index, end_index + 1):
@@ -326,6 +409,8 @@ def _report_for(
             if tx.date is None or tx.amount is None or not valid_amount(tx.amount):
                 continue
             if tx.date <= envelope.initial_date or tx.date > end:
+                continue
+            if envelope.closed_on is not None and tx.date > envelope.closed_on:
                 continue
             if not is_bankroll:
                 matches = matching_envelopes(tx, envelopes)
@@ -357,7 +442,10 @@ def _report_for(
     flags: list[EnvelopeFlag] = []
     if balance < 0:
         flags.append("uncovered")
-    if envelope.due_date is not None and _month_index(end.year, end.month) > _month_index(
+    closed = envelope.closed_on is not None and envelope.closed_on <= end
+    if closed:
+        flags.append("closed")
+    elif envelope.due_date is not None and _month_index(end.year, end.month) > _month_index(
         envelope.due_date.year, envelope.due_date.month
     ):
         flags.append("to_rebase")
@@ -379,6 +467,7 @@ def _report_for(
         balance=balance,
         flags=tuple(flags),
         page_ids=tuple(page_ids),
+        closed_on=envelope.closed_on if closed else None,
     )
 
 
@@ -386,15 +475,13 @@ def envelope_reports(
     envelopes: Sequence[Envelope], ledger: Ledger, *, start: dt.date, end: dt.date
 ) -> tuple[EnvelopeReport, ...]:
     """
-    Un ``EnvelopeReport`` per ogni busta gia attiva a ``end``, ordinati per nome e ``page_id``.
+    Un ``EnvelopeReport`` per ogni ciclo mostrato nel periodo, per nome, data saldo e ``page_id``.
 
-    ``ledger`` va costruito dal chiamante con ``sinking_matcher(envelopes)``; le righe ambigue
-    contano una sola volta, nella prima busta per nome.
+    I cicli sono scelti con ``cycles_in_period``; ``ledger`` va costruito dal chiamante con
+    ``sinking_matcher(envelopes)``; le righe ambigue contano una sola volta, nella prima busta per
+    nome e ``page_id``.
     """
-    reports = [
+    return tuple(
         _report_for(envelope, envelopes, ledger, start, end)
-        for envelope in envelopes
-        if envelope.initial_date <= end
-    ]
-    reports.sort(key=lambda report: (report.name.casefold(), report.page_id))
-    return tuple(reports)
+        for envelope in cycles_in_period(envelopes, start, end)
+    )

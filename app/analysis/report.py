@@ -31,6 +31,7 @@ from .envelopes import (
     AMBIGUOUS_ENVELOPE,
     Envelope,
     EnvelopeReport,
+    cycles_in_period,
     envelope_reports,
     matching_envelopes,
     quotas_in_months,
@@ -332,12 +333,14 @@ def build_month_report(
     ``PENDING`` finche il mese non e dicembre, cosi un mese passato non dichiara definitivo un
     obiettivo annuale. Stesso input in qualunque ordine produce un report uguale.
 
-    Con delle ``envelopes`` configurate serve anche ``envelope_rows`` (le righe dalla data saldo
-    piu vecchia a fine mese, anche fuori dai due insiemi precedenti): se manca il report e
-    ``UNKNOWN``, mai ``OK`` con buste parziali. Le righe collegate a un'accantonamento diventano
-    ``sinking`` in tutti i ledger: restano fuori da spese effettive, budget e risparmio, e il
-    risparmio libero sottrae le quote maturate nel mese. Le regole annuali sottraggono le quote da
-    gennaio al mese del report; le buste esposte arrivano da un ledger dedicato al loro periodo.
+    Con delle ``envelopes`` configurate serve anche ``envelope_rows`` (le righe dai cicli mostrati
+    nel mese, dalla data saldo piu vecchia a fine mese, anche fuori dai due insiemi precedenti): se
+    manca il report e ``UNKNOWN``, mai ``OK`` con buste parziali. Un ciclo chiuso prima del mese non
+    entra nel periodo delle buste e non puo bloccare il report. Le righe collegate a un
+    accantonamento diventano ``sinking`` in tutti i ledger: restano fuori da spese effettive,
+    budget e risparmio, e il risparmio libero sottrae le quote maturate nel mese. Le regole annuali
+    sottraggono le quote da gennaio al mese del report; le buste esposte arrivano da un ledger
+    dedicato al loro periodo.
     """
     start = dt.date(year, month, 1)
     end = dt.date(year, month, calendar.monthrange(year, month)[1])
@@ -381,10 +384,14 @@ def build_month_report(
         )
     if envelopes:
         assert envelope_rows is not None  # garantito dal ramo UNKNOWN qui sopra
-        oldest = min(envelope.initial_date for envelope in envelopes)
-        used_rows.extend(
-            tx for tx in envelope_rows if tx.date is not None and oldest < tx.date <= end
-        )
+        # Solo i cicli mostrati nel mese (nel mese di chiusura compaiono entrambi): le righe di un
+        # ciclo gia chiuso prima del mese non devono bloccare il report.
+        shown_cycles = cycles_in_period(envelopes, start, end)
+        if shown_cycles:
+            oldest = min(envelope.initial_date for envelope in shown_cycles)
+            used_rows.extend(
+                tx for tx in envelope_rows if tx.date is not None and oldest < tx.date <= end
+            )
 
     unresolved: dict[str, AnomalyRow] = {}
     for tx in used_rows:

@@ -17,7 +17,7 @@ from collections.abc import Callable
 from decimal import Decimal
 from typing import Protocol
 
-from .analysis.envelopes import Envelope
+from .analysis.envelopes import Envelope, cycles_in_period
 from .analysis.errors import InvalidDataError
 from .analysis.records import StoredTx
 from .analysis.report import MonthReport, ReportProblem, build_month_report, unknown_month_report
@@ -72,8 +72,9 @@ def load_month_report(
 
     Le letture seguono lo stesso ordine dello script: budget, eventuali buste virtuali, una sola
     query del periodo con un giorno di margine ai bordi e una query delle righe senza data. Se le
-    buste sono configurate la query parte dalla data saldo piu vecchia (compresa) cosi ogni
-    saldo ha tutte le righe che lo muovono; la lettura delle buste avviene una volta sola. Qualunque
+    buste sono configurate la query parte dalla data saldo piu vecchia fra i cicli mostrati nel
+    mese (compresa) cosi ogni saldo ha tutte le righe che lo muovono; un ciclo chiuso prima del
+    mese non allarga la query. La lettura delle buste avviene una volta sola. Qualunque
     eccezione durante le letture (o durante la costruzione delle regole dai budget) produce un
     report ``UNKNOWN`` con le sole regole del TOML; ``InvalidDataError`` da ``invalid_data`` con il
     suo messaggio, le altre da ``unreachable`` senza dettaglio. Anche ``build_month_report`` e
@@ -98,13 +99,14 @@ def load_month_report(
         if cfg.envelopes_database_id is not None:
             envelopes = gateway.read_envelopes(cfg.envelopes_database_id)
         # Una sola lettura per mese, anno e buste, cosi gli insiemi sono coerenti fra loro.
+        shown_cycles = cycles_in_period(envelopes, start, end)
         first = min(
             dt.date(year, 1, 1),
             start - tomorrow,
             # Dal giorno della data saldo (non dal successivo): una riga con orario a cavallo della
             # mezzanotte non si perde nel filtro di Notion; il motore conta solo le date locali
-            # strettamente successive.
-            *(envelope.initial_date for envelope in envelopes),
+            # strettamente successive. Solo i cicli mostrati nel mese allargano la query.
+            *(cycle.initial_date for cycle in shown_cycles),
         )
         all_rows = gateway.query_transactions(first, end + tomorrow)
         rows = [r for r in all_rows if r.date is not None and margin_start <= r.date]
