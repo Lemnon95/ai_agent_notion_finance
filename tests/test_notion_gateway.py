@@ -427,6 +427,36 @@ def test_query_transactions_surfaces_missing_fields(monkeypatch: MonkeyPatch) ->
     assert rows[1].amount == Decimal("40")
 
 
+def test_query_transactions_starts_a_day_early_and_applies_local_bounds(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # Blocco report-edge-cases: il filtro di Notion su una data con orario puo usare il confine
+    # UTC; la query parte dal giorno prima e i confini esatti si applicano sulla data locale.
+    pages = [
+        _tx_page("tx-prima", "giorno prima", 5, "2025-12-31"),
+        # 23:30 UTC del 31/12 e gia l'1/1 a Roma: deve restare.
+        _tx_page("tx-mezzanotte", "capodanno", 6, "2025-12-31T23:30:00.000Z"),
+        _tx_page("tx-fine", "fine mese", 7, "2026-01-31"),
+        _tx_page("tx-dopo", "mese dopo", 8, "2026-02-01T00:30:00.000+01:00"),
+        _tx_page("tx-senza-data", "senza data", 9, None),
+    ]
+    gateway, dbs = _tx_gateway(monkeypatch, pages)
+
+    rows = gateway.query_transactions(dt.date(2026, 1, 1), dt.date(2026, 1, 31))
+    with_undated = gateway.query_transactions(
+        dt.date(2026, 1, 1), dt.date(2026, 1, 31), include_undated=True
+    )
+
+    assert [r.page_id for r in rows] == ["tx-mezzanotte", "tx-fine"]
+    assert [r.page_id for r in with_undated] == ["tx-mezzanotte", "tx-fine", "tx-senza-data"]
+    assert dbs.tx_queries[0]["filter"] == {
+        "and": [
+            {"property": "Date", "date": {"on_or_after": "2025-12-31"}},
+            {"property": "Date", "date": {"on_or_before": "2026-01-31"}},
+        ]
+    }
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
