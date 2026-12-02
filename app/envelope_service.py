@@ -22,7 +22,8 @@ from .analysis.envelopes import (
     sinking_matcher,
 )
 from .analysis.errors import InvalidDataError
-from .analysis.ledger import build_ledger
+from .analysis.ledger import build_ledger, classify, invalid_codes
+from .analysis.records import StoredTx
 from .analysis.report import AnomalyRow, ReportProblem
 from .finance_rules import FinanceRules
 from .month_report_service import ReportGateway, close_gateway
@@ -46,6 +47,17 @@ class EnvelopeOverview:
     problem: ReportProblem | None = None
 
 
+def _problem_codes(
+    row: StoredTx, cfg: FinanceRules, matcher: Callable[[StoredTx], bool]
+) -> tuple[str, ...]:
+    """Perche la riga rende i saldi sconosciuti: relation non risolte o riga non valida."""
+    if any(row.unresolved_relations.values()):
+        return ("unresolved_relations",)
+    if classify(row, cfg.ledger, matcher) != "unclassified":
+        return ()
+    return invalid_codes(row)
+
+
 def load_envelope_overview(
     open_gateway: Callable[[], ReportGateway],
     cfg: FinanceRules,
@@ -60,10 +72,11 @@ def load_envelope_overview(
     una volta sola: le buste, poi una query dalla data saldo piu vecchia fra i cicli in corso (il
     giorno della data saldo incluso) fino a domani, cosi ogni saldo ha tutte le righe che lo muovono
     e i trasferimenti a cavallo non si perdono. Niente budget e nessuna riga senza data. Una riga
-    del periodo con relation non risolte rende i saldi sconosciuti (``incomplete_data`` con le righe
-    da correggere); ``InvalidDataError`` durante le letture o il calcolo da ``invalid_data`` con il
-    suo messaggio, le altre eccezioni delle letture ``unreachable`` senza dettaglio e gli altri
-    errori del motore ``engine_error``, mai con il messaggio. In ogni caso ``on_error`` riceve
+    del periodo con relation non risolte o non valida (importo, XOR, nessuna categoria) rende i
+    saldi sconosciuti (``incomplete_data`` con le righe da correggere e il motivo);
+    ``InvalidDataError`` durante le letture o il calcolo da ``invalid_data`` con il suo messaggio,
+    le altre eccezioni delle letture ``unreachable`` senza dettaglio e gli altri errori del motore
+    ``engine_error``, mai con il messaggio. In ogni caso ``on_error`` riceve
     l'eccezione, se fornito, e il gateway si chiude sempre, anche in errore.
     """
     if cfg.envelopes_database_id is None:
@@ -93,18 +106,26 @@ def load_envelope_overview(
         return EnvelopeOverview(today, configured=True, problem=ReportProblem(kind="unreachable"))
     close_gateway(gateway)
 
-    incomplete = [
-        AnomalyRow(
-            page_id=row.page_id,
-            date=row.date,
-            name=row.name,
-            codes=("unresolved_relations",),
+    # Righe della finestra con relation non risolte o non valide (importo, XOR, nessuna categoria):
+    # potrebbero muovere una busta, quindi i saldi sono sconosciuti finche non si correggono.
+    window = [row for row in read if row.date is not None and first < row.date <= today]
+    try:
+        matcher = sinking_matcher(envelopes)
+        incomplete = [
+            AnomalyRow(page_id=row.page_id, date=row.date, name=row.name, codes=codes)
+            for row in window
+            if (codes := _problem_codes(row, cfg, matcher))
+        ]
+    except InvalidDataError as exc:
+        if on_error is not None:
+            on_error(exc)
+        return EnvelopeOverview(
+            today, configured=True, problem=ReportProblem(kind="invalid_data", detail=str(exc))
         )
-        for row in read
-        if row.date is not None
-        and first < row.date <= today
-        and any(row.unresolved_relations.values())
-    ]
+    except Exception as exc:  # noqa: BLE001 - il motore non deve mai rompere il comando
+        if on_error is not None:
+            on_error(exc)
+        return EnvelopeOverview(today, configured=True, problem=ReportProblem(kind="engine_error"))
     if incomplete:
         incomplete.sort(key=lambda item: (item.date or dt.date.min, item.page_id))
         return EnvelopeOverview(
@@ -114,7 +135,6 @@ def load_envelope_overview(
         )
 
     try:
-        matcher = sinking_matcher(envelopes)
         ledger = build_ledger(
             [row for row in read if row.date is not None and row.date <= today],
             cfg.ledger,

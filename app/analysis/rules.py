@@ -197,6 +197,30 @@ def _excluded(
     )
 
 
+def depends_on_name(rule: Rule, tx: StoredTx, exclusions: Sequence[BudgetExclusion] = ()) -> bool:
+    """
+    Vero se il conteggio di ``tx`` in una regola attiva dipende dai tag, cioe dal ``Name``.
+
+    Serve a capire se una spesa senza nome puo sfuggire alla regola: e cosi per un limite con
+    filtro sui tag (se la riga ha la categoria richiesta dal filtro) e per un budget di categoria
+    letto da Notion con un'esclusione a tag sulla stessa categoria della riga. Non guarda il tipo
+    della riga: chi chiama passa solo le spese effettive.
+    """
+    if not rule.enabled or rule.type == "minimum_savings":
+        return False
+    categories = rule.filter.categories_any
+    if categories and not any(category in categories for category in tx.outcome_categories):
+        return False
+    if rule.filter.tags_any:
+        return True
+    if rule.source != "notion" or rule.type != "spending_limit":
+        return False
+    return any(
+        exclusion.category in categories and exclusion.category in tx.outcome_categories
+        for exclusion in exclusions
+    )
+
+
 def _sum_flow(ledger: Ledger) -> Decimal:
     """Flusso del periodo: entrate effettive meno spese effettive, arrotondando per riga."""
     income = ZERO

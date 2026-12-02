@@ -13,7 +13,12 @@ from decimal import Context, localcontext
 from .analysis.envelopes import EnvelopeReport
 from .budget_text import MONTHS_IT
 from .envelope_service import EnvelopeItem, EnvelopeOverview
-from .report_text import ENVELOPE_FLAG_WORDS, REBASE_HINT
+from .report_text import (
+    ENVELOPE_FLAG_WORDS,
+    REBASE_HINT,
+    incomplete_summary,
+    problem_row_lines,
+)
 from .ux import fmt_amount_eur, fmt_date
 
 ENVELOPES_NOT_CONFIGURED_TEXT = (
@@ -75,17 +80,12 @@ def _problem_lines(overview: EnvelopeOverview) -> list[str]:
             "I saldi delle buste sono sconosciuti finché non vengono corretti."
         ]
     if problem.kind == "incomplete_data":
-        count = len(problem.rows)
-        noun = "movimento" if count == 1 else "movimenti"
-        lines = [
-            f"❔ Dati incompleti: {count} {noun} con categoria o conto non riconosciuti in "
-            "Notion. I saldi delle buste sono sconosciuti finché non vengono corretti.",
+        return [
+            f"❔ Dati incompleti: {incomplete_summary(problem.rows)}. "
+            "I saldi delle buste sono sconosciuti finché non vengono corretti.",
             "Movimenti da correggere in Notion:",
+            *problem_row_lines(problem.rows),
         ]
-        for row in problem.rows:
-            date_text = "senza data" if row.date is None else fmt_date(row.date)
-            lines.append(f"{date_text} — {row.name}")
-        return lines
     if problem.kind == "engine_error":
         return ["❔ Errore nel calcolo delle buste: i saldi sono sconosciuti."]
     return [

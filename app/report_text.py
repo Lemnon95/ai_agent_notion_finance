@@ -11,7 +11,7 @@ from __future__ import annotations
 from decimal import Context, Decimal, localcontext
 
 from .analysis.envelopes import EnvelopeFlag, EnvelopeReport
-from .analysis.report import MonthReport, ReportProblem
+from .analysis.report import AnomalyRow, MonthReport, ReportProblem
 from .analysis.rules import RuleResult
 from .ux import fmt_amount_eur, fmt_date
 
@@ -46,7 +46,14 @@ CODE_LABELS = {
     "one_leg_transfer": "trasferimento senza contropartita",
     "probable_unlabeled_poker": "probabile poker non etichettato",
     "ambiguous_envelope": "collegata a più buste",
+    "missing_name": "nome mancante",
 }
+
+# Motivo di una riga da correggere quando il report e sconosciuto: per le relation non risolte una
+# frase per l'utente al posto del codice tecnico.
+PROBLEM_LABELS = {**CODE_LABELS, "unresolved_relations": "categoria o conto non riconosciuti"}
+_UNRESOLVED_ONLY = ("unresolved_relations",)
+NO_NAME = "(senza nome)"
 
 ENVELOPE_FLAG_WORDS: dict[EnvelopeFlag, str] = {
     "uncovered": "scoperta",
@@ -127,6 +134,43 @@ def _header(report: MonthReport) -> list[str]:
     ]
 
 
+def row_name(name: str) -> str:
+    """Nome della riga da mostrare: un segnaposto se in Notion e vuoto."""
+    return name if name.strip() else NO_NAME
+
+
+def incomplete_summary(rows: tuple[AnomalyRow, ...]) -> str:
+    """
+    Quanti movimenti vanno corretti: con sole relation non risolte la frase di sempre, altrimenti
+    una frase generica (il motivo di ogni riga compare nell'elenco).
+    """
+    count = len(rows)
+    noun = "movimento" if count == 1 else "movimenti"
+    if all(row.codes == _UNRESOLVED_ONLY for row in rows):
+        return f"{count} {noun} con categoria o conto non riconosciuti in Notion"
+    return f"{count} {noun} da correggere in Notion"
+
+
+def problem_row_lines(rows: tuple[AnomalyRow, ...]) -> list[str]:
+    """Una riga per movimento da correggere: data, nome e (se non solo relation) il motivo."""
+    with_reasons = any(row.codes != _UNRESOLVED_ONLY for row in rows)
+    lines: list[str] = []
+    for row in rows:
+        date_text = "senza data" if row.date is None else fmt_date(row.date)
+        line = f"{date_text} — {row_name(row.name)}"
+        if with_reasons:
+            line += " — " + ", ".join(PROBLEM_LABELS.get(code, code) for code in row.codes)
+        lines.append(line)
+    return lines
+
+
+def undated_line(count: int | None) -> str | None:
+    """Righe senza data, mai attribuite al mese; ``None`` se non ce ne sono o non si sa."""
+    if not count:
+        return None
+    return f"{count} righe senza data (non attribuite al mese)"
+
+
 def problem_text(problem: ReportProblem | None) -> str:
     """Una frase che spiega perche il report e ``UNKNOWN``, senza icona."""
     if problem is None or problem.kind == "unreachable":
@@ -137,10 +181,8 @@ def problem_text(problem: ReportProblem | None) -> str:
             "Lo stato del mese è sconosciuto finché non vengono corretti."
         )
     if problem.kind == "incomplete_data":
-        count = len(problem.rows)
-        noun = "movimento" if count == 1 else "movimenti"
         return (
-            f"Dati incompleti: {count} {noun} con categoria o conto non riconosciuti in Notion. "
+            f"Dati incompleti: {incomplete_summary(problem.rows)}. "
             "Lo stato del mese è sconosciuto finché non vengono corretti."
         )
     return "Errore nel calcolo del report: lo stato del mese è sconosciuto."
@@ -152,14 +194,15 @@ def _unknown_lines(report: MonthReport) -> list[str]:
     lines.extend(["", problem_text(report.problem)])
     if report.problem is not None and report.problem.kind == "incomplete_data":
         lines.append("Movimenti da correggere in Notion:")
-        for row in report.problem.rows:
-            date_text = "senza data" if row.date is None else fmt_date(row.date)
-            lines.append(f"{date_text} — {row.name}")
+        lines.extend(problem_row_lines(report.problem.rows))
     lines.append("Regole:")
     if report.rules:
         lines.extend(rule_line(result) for result in report.rules)
     else:
         lines.append("(nessuna regola)")
+    undated = undated_line(report.undated_count)
+    if undated is not None:
+        lines.extend(["", undated])
     return lines
 
 
@@ -209,10 +252,11 @@ def _ok_lines(report: MonthReport) -> list[str]:
     for anomaly in report.anomalies:
         date_text = "senza data" if anomaly.date is None else fmt_date(anomaly.date)
         codes_text = ", ".join(CODE_LABELS.get(code, code) for code in anomaly.codes)
-        lines.append(f"{date_text} — {anomaly.name} — {codes_text}")
+        lines.append(f"{date_text} — {row_name(anomaly.name)} — {codes_text}")
 
-    if report.undated_count:
-        lines.extend(["", f"{report.undated_count} righe senza data (non attribuite al mese)"])
+    undated = undated_line(report.undated_count)
+    if undated is not None:
+        lines.extend(["", undated])
     return lines
 
 

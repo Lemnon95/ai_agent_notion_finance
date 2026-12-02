@@ -230,6 +230,7 @@ def _budget_lines(report: MonthReport) -> str:
             if report.problem.kind == "incomplete_data":
                 text += " Dettagli con /report."
             lines.append(text)
+        lines.extend(_undated_lines(report))
         return "\n".join(lines)
 
     if report.rules:
@@ -244,11 +245,16 @@ def _budget_lines(report: MonthReport) -> str:
         noun = "anomalia" if count == 1 else "anomalie"
         lines.append(f"⚠️ {count} {noun}: dettagli con /report")
 
-    if report.undated_count:
-        rows = "riga" if report.undated_count == 1 else "righe"
-        lines.append(f"⚠️ {report.undated_count} {rows} senza data: dettagli con /report")
-
+    lines.extend(_undated_lines(report))
     return "\n".join(lines)
+
+
+def _undated_lines(report: MonthReport) -> list[str]:
+    """Righe senza data (anche con stato sconosciuto, se il conteggio e disponibile)."""
+    if not report.undated_count:
+        return []
+    rows = "riga" if report.undated_count == 1 else "righe"
+    return [f"⚠️ {report.undated_count} {rows} senza data: dettagli con /report"]
 
 
 def parse_report_month(args: Sequence[str], today: dt.date) -> tuple[int, int] | None:

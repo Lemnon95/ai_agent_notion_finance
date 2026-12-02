@@ -24,7 +24,7 @@ from .analysis.envelopes import (
 from .analysis.errors import InvalidDataError
 from .analysis.ledger import build_ledger, classify
 from .analysis.records import StoredTx
-from .analysis.rules import category_budget_rules
+from .analysis.rules import category_budget_rules, depends_on_name
 from .analysis.status import status_results, touched_rules
 from .budget_text import render_status_line
 from .envelope_text import render_envelope_payment
@@ -246,6 +246,15 @@ def load_status_text(
         # essere spese delle regole toccate, quindi nessuno stato finche non si correggono.
         if any(classify(other, cfg.ledger, matcher) == "unclassified" for other in rows):
             raise InvalidDataError("movimenti del mese non validi")
+        # Una spesa senza nome non riceve tag: se puo contare in una regola a tag toccata, lo
+        # stato non e affidabile finche non le si da un nome (come nel report).
+        if any(
+            not other.name.strip()
+            and classify(other, cfg.ledger, matcher) == "expense"
+            and any(depends_on_name(rule, other, cfg.budget_exclusions) for rule in touched)
+            for other in rows
+        ):
+            raise InvalidDataError("movimenti del mese senza nome")
         results = status_results(
             row,
             rows,

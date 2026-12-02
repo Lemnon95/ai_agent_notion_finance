@@ -190,8 +190,12 @@ def _direction(tx: StoredTx) -> Direction | None:
     return None
 
 
-def _base_anomalies(tx: StoredTx, tx_type: TxType) -> tuple[str, ...]:
-    """Codici di anomalia locali alla riga, in ordine stabile."""
+def invalid_codes(tx: StoredTx) -> tuple[str, ...]:
+    """
+    Codici che rendono la riga non valida: importo mancante o non valido, XOR violato, nessuna
+    categoria. Una riga ``legacy`` senza categoria ha ``no_category`` ma non e ``unclassified``:
+    chi chiama controlla prima il tipo con ``classify``.
+    """
     found: list[str] = []
     if tx.amount is None:
         found.append("missing_amount")
@@ -201,6 +205,12 @@ def _base_anomalies(tx: StoredTx, tx_type: TxType) -> tuple[str, ...]:
         found.append("xor_violation")
     if not tx.outcome_categories and not tx.income_categories:
         found.append("no_category")
+    return tuple(found)
+
+
+def _base_anomalies(tx: StoredTx, tx_type: TxType) -> tuple[str, ...]:
+    """Codici di anomalia locali alla riga, in ordine stabile."""
+    found = list(invalid_codes(tx))
     if not tx.accounts and tx_type != "legacy":
         found.append("no_account")
     if any(tx.unresolved_relations.values()):
