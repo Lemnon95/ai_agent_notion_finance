@@ -446,6 +446,11 @@ def _transfer_pairs(
     return matched
 
 
+# Tipi sotto il trasferimento nella tabella di precedenza: una categoria non risolta potrebbe
+# ancora essere una categoria di trasferimento.
+_JOLLY_TYPES: frozenset[TxType] = frozenset({"expense", "income", "unclassified"})
+
+
 def _jolly_side(tx: StoredTx) -> Direction | None:
     """
     Lato che una riga "jolly" puo rappresentare, oppure ``None``.
@@ -479,10 +484,12 @@ def _jolly_covered(
     """
     unpaired = [pos for pos in transfer_positions if pos not in matched]
     unpaired.sort(key=lambda pos: (not _in_period(entries[pos].tx, period), pos))
+    # Solo righe che la categoria mancante potrebbe ancora rendere un trasferimento: i tipi che
+    # precedono il trasferimento (rettifica, poker, busta, legacy) restano tali comunque.
     jollies = [
         pos
         for pos, entry in enumerate(entries)
-        if entry.type != "transfer" and _jolly_side(entry.tx) is not None
+        if entry.type in _JOLLY_TYPES and _jolly_side(entry.tx) is not None
     ]
     used_jolly: set[int] = set()
     covered: set[int] = set()

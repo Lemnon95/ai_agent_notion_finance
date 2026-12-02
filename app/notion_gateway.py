@@ -489,7 +489,7 @@ class NotionGateway:
             )
         time_zone = date_obj.get("time_zone") if isinstance(date_obj, dict) else None
         try:
-            return self._parse_notion_date(start, time_zone if isinstance(time_zone, str) else None)
+            return self._parse_notion_date(start, time_zone)
         except ValueError as exc:
             raise InvalidDataError(
                 f"Property '{prop_name}' con data malformata nella busta '{name}'"
@@ -515,17 +515,23 @@ class NotionGateway:
     # ---------- READ TRANSACTIONS (sola lettura) ----------
 
     @staticmethod
-    def _parse_notion_date(raw: str, time_zone: str | None = None) -> dt.date:
+    def _parse_notion_date(raw: str, time_zone: object = None) -> dt.date:
         """
         Data Notion -> data locale Europe/Rome (le date con orario e fuso vengono convertite).
 
         ``time_zone`` e il fuso dell'oggetto ``Date`` di Notion: vale per un orario senza offset
-        (con l'offset decide l'offset). Un fuso sconosciuto e un dato non valido.
+        (con l'offset decide l'offset; ``None`` = orario gia locale). Una data non ISO o un fuso
+        vuoto, non testuale o sconosciuto, quando serve, sono dati non validi.
         """
-        if len(raw) == 10:
-            return dt.date.fromisoformat(raw)
-        moment = dt.datetime.fromisoformat(raw)
-        if moment.tzinfo is None and time_zone:
+        try:
+            if len(raw) == 10:
+                return dt.date.fromisoformat(raw)
+            moment = dt.datetime.fromisoformat(raw)
+        except ValueError as exc:
+            raise InvalidDataError("data malformata in Notion") from exc
+        if moment.tzinfo is None and time_zone is not None:
+            if not isinstance(time_zone, str) or not time_zone.strip():
+                raise InvalidDataError("data con fuso orario malformato in Notion")
             try:
                 moment = moment.replace(tzinfo=ZoneInfo(time_zone))
             except (ZoneInfoNotFoundError, ValueError) as exc:
@@ -536,14 +542,20 @@ class NotionGateway:
 
     @classmethod
     def _local_date(cls, date_obj: object) -> dt.date | None:
-        """Data locale dell'intero oggetto ``Date`` di Notion (``start`` e ``time_zone``)."""
-        if not isinstance(date_obj, dict):
+        """
+        Data locale dell'intero oggetto ``Date`` di Notion (``start`` e ``time_zone``).
+
+        ``None`` solo per una data assente (``null``); un oggetto senza ``start`` testuale e una
+        data malformata (``InvalidDataError``), mai una riga senza data.
+        """
+        if date_obj is None:
             return None
+        if not isinstance(date_obj, dict):
+            raise InvalidDataError("data malformata in Notion")
         start = date_obj.get("start")
         if not isinstance(start, str) or not start:
-            return None
-        time_zone = date_obj.get("time_zone")
-        return cls._parse_notion_date(start, time_zone if isinstance(time_zone, str) else None)
+            raise InvalidDataError("data malformata in Notion")
+        return cls._parse_notion_date(start, date_obj.get("time_zone"))
 
     @classmethod
     def _page_in_period(
