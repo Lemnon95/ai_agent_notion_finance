@@ -28,6 +28,8 @@ from .budget_text import (
     render_budget_status,
     split_message,
 )
+from .envelope_service import load_envelope_overview
+from .envelope_text import render_envelope_overview
 from .finance_rules import load_finance_rules
 from .finance_service import (
     FinanceService,
@@ -55,7 +57,8 @@ HELP_TEXT = (
     "• 'abbonamento metro 42€ con Revolut oggi'\n"
     "Io estraggo importo, data, account e salvo su Notion.\n"
     "Se ho registrato male, /annulla sposta l'ultima registrazione nel cestino di Notion.\n"
-    "Con /budget vedi lo stato del mese; con /report (es. /report 2026-11) il report completo."
+    "Con /budget vedi lo stato del mese; con /report (es. /report 2026-11) il report completo.\n"
+    "Con /accantonamenti vedi quanto c'è in ogni busta."
 )
 
 BOT_COMMANDS = [
@@ -63,6 +66,7 @@ BOT_COMMANDS = [
     BotCommand("annulla", "Annulla l'ultima registrazione"),
     BotCommand("budget", "Stato del budget del mese"),
     BotCommand("report", "Report del mese (es. /report 2026-11)"),
+    BotCommand("accantonamenti", "Saldo delle buste ad oggi"),
 ]
 
 RULES_MISSING_TEXT = (
@@ -76,6 +80,8 @@ RULES_INVALID_TEXT = (
 )
 
 REPORT_ERROR_TEXT = "❔ Non sono riuscito a calcolare lo stato del mese: riprova più tardi."
+
+ENVELOPES_ERROR_TEXT = "❔ Non sono riuscito a calcolare i saldi delle buste: riprova più tardi."
 
 TRANSFER_ROLLED_BACK_TEXT = (
     "❌ Non sono riuscito a salvare il trasferimento: non ho salvato niente, riprova."
@@ -364,6 +370,43 @@ async def cmd_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def cmd_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _month_command(update, context, "report", render_month_report)
+
+
+def _envelope_parts(open_gateway: Callable[[], ReportGateway], today: dt.date) -> list[str]:
+    """Lavoro sincrono di /accantonamenti (da eseguire fuori dal loop): parti da inviare."""
+    try:
+        cfg = load_finance_rules()
+    except FileNotFoundError:
+        return [RULES_MISSING_TEXT]
+    except Exception:
+        return [RULES_INVALID_TEXT]
+
+    def on_error(exc: Exception) -> None:
+        log.warning("Lettura delle buste fallita: %s", type(exc).__name__)
+
+    overview = load_envelope_overview(open_gateway, cfg, today=today, on_error=on_error)
+    return split_message(render_envelope_overview(overview))
+
+
+async def cmd_accantonamenti(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Saldo ad oggi di ogni busta in corso, letto da Notion fuori dal loop."""
+    msg = update.effective_message
+    if not msg:
+        return
+    refusal = _refusal(update, context)
+    if refusal is not None:
+        await _send(msg, [refusal], "accantonamenti")
+        return
+    today = _today_rome()
+    open_gateway = cast(
+        Callable[[], ReportGateway], context.application.bot_data["report_gateway_factory"]
+    )
+    try:
+        parts = await asyncio.to_thread(_envelope_parts, open_gateway, today)
+    except Exception as e:
+        log.warning("Errore durante /accantonamenti: %s", type(e).__name__)
+        parts = [ENVELOPES_ERROR_TEXT]
+    await _send(msg, parts, "accantonamenti")
 
 
 def _row_description(tx: NotionTx) -> str:
@@ -764,5 +807,6 @@ def build_application(
     app.add_handler(CommandHandler("annulla", cmd_annulla))
     app.add_handler(CommandHandler("budget", cmd_budget, block=False))
     app.add_handler(CommandHandler("report", cmd_report, block=False))
+    app.add_handler(CommandHandler("accantonamenti", cmd_accantonamenti, block=False))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     return app

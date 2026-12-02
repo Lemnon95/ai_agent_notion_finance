@@ -12,14 +12,21 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 from collections.abc import Callable, Sequence
+from zoneinfo import ZoneInfo
 
-from .analysis.envelopes import sinking_matcher
+from .analysis.envelopes import (
+    Envelope,
+    envelope_report,
+    matching_envelopes,
+    sinking_matcher,
+)
 from .analysis.errors import InvalidDataError
-from .analysis.ledger import classify
+from .analysis.ledger import build_ledger, classify
 from .analysis.records import StoredTx
 from .analysis.rules import category_budget_rules
 from .analysis.status import status_results, touched_rules
 from .budget_text import render_status_line
+from .envelope_text import render_envelope_payment
 from .finance_rules import FinanceRules
 from .models import NotionTx
 from .month_report_service import ReportGateway
@@ -45,6 +52,80 @@ def _stored_from_saved(tx: NotionTx, url: str, page_id: str) -> StoredTx:
     )
 
 
+def _envelope_payment_text(
+    gateway: ReportGateway,
+    cfg: FinanceRules,
+    row: StoredTx,
+    envelopes: Sequence[Envelope],
+    matcher: Callable[[StoredTx], bool],
+    recent: Sequence[tuple[NotionTx, str]],
+    today: dt.date,
+) -> str | None:
+    """
+    Saldo della busta dopo un pagamento collegato, oppure ``None``.
+
+    La query copre il solo ciclo della busta, dalla sua data saldo inclusa al giorno piu avanzato
+    fra oggi e la data della spesa. Se Notion mostra gia la riga salvata vale la versione letta: se
+    la sua data e fuori dal ciclo o la riga non ricade piu nella stessa busta lo stato non e
+    affidabile e si restituisce ``None``. Le spese recenti della chat entrano una sola volta, solo
+    dentro la finestra del ciclo. Righe con relation non risolte o non classificabili dentro la
+    finestra rendono lo stato sconosciuto con ``InvalidDataError``.
+    """
+    if row.date is None:  # pragma: no cover - il chiamante scarta le righe senza data
+        return None
+    matches = matching_envelopes(row, envelopes)
+    if not matches:  # pragma: no cover - il chiamante classifica prima come ``sinking``
+        return None
+    cycle = matches[0]
+    # Un pagamento datato nel ciclo gia chiuso non muove il ciclo in corso.
+    if cycle.closed_on is not None:
+        return None
+
+    end = max(today, row.date)
+    day = dt.timedelta(days=1)
+    read = gateway.query_transactions(cycle.initial_date, end + day)
+
+    def in_window(other: StoredTx) -> bool:
+        return other.date is not None and cycle.initial_date < other.date <= end
+
+    rows = [other for other in read if other.date is not None and other.date <= end]
+    saved_id = _norm_id(row.page_id)
+    found = next((other for other in read if _norm_id(other.page_id) == saved_id), None)
+    if found is not None:
+        if not in_window(found):
+            return None
+        read_matches = matching_envelopes(found, envelopes)
+        if not read_matches or read_matches[0].page_id != cycle.page_id:
+            return None
+    else:
+        rows.append(row)
+
+    seen = {_norm_id(other.page_id) for other in read}
+    for recent_tx, recent_url in recent:
+        try:
+            recent_id = NotionGateway._page_id_from_url(recent_url)
+        except (TypeError, ValueError):
+            continue
+        normalized = _norm_id(recent_id)
+        if normalized == saved_id or normalized in seen:
+            continue
+        stored = _stored_from_saved(recent_tx, recent_url, recent_id)
+        if not in_window(stored):
+            continue
+        rows.append(stored)
+        seen.add(normalized)
+
+    window = [other for other in rows if in_window(other)]
+    # Una riga con categoria o conto non riconosciuti potrebbe muovere la busta: saldo sconosciuto.
+    if any(any(other.unresolved_relations.values()) for other in window):
+        raise InvalidDataError("movimenti della busta con categoria o conto non riconosciuti")
+    if any(classify(other, cfg.ledger, matcher) == "unclassified" for other in window):
+        raise InvalidDataError("movimenti della busta non validi")
+    ledger = build_ledger(rows, cfg.ledger, matcher)
+    report = envelope_report(cycle, envelopes, ledger, start=end.replace(day=1), end=end)
+    return render_envelope_payment(report)
+
+
 def load_status_text(
     open_gateway: Callable[[], ReportGateway],
     load_rules: Callable[[], FinanceRules],
@@ -53,6 +134,7 @@ def load_status_text(
     *,
     recent: Sequence[tuple[NotionTx, str]] = (),
     on_error: Callable[[Exception], None] | None = None,
+    today: dt.date | None = None,
 ) -> str | None:
     """
     Testo della riga di stato per la riga appena salvata, oppure ``None``.
@@ -60,17 +142,21 @@ def load_status_text(
     Si procede solo per una spesa effettiva: una riga che il ledger classifica diversamente da
     ``expense`` non apre nemmeno il gateway. Se le buste virtuali sono configurate si leggono
     subito dopo l'apertura (prima dei budget), una volta sola: un pagamento collegato a un
-    accantonamento e ``sinking`` e non produce riga di stato. Dopo aver costruito le regole dai
-    budget Notion, se nessuna regola mensile e toccata non si interroga il mese. La query copre solo
-    il mese della data della spesa. ``recent`` sono le spese salvate negli ultimi minuti nella
-    stessa chat: si aggiungono alle righe lette da Notion se non ci sono gia (deduplica per id di
-    pagina, vale la versione letta da Notion; le voci senza id di pagina o fuori dal mese si
-    saltano). Ogni eccezione viene catturata: si chiama ``on_error`` (se dato) e si restituisce
-    ``None``, senza mai rilanciare e senza esporre il messaggio dell'errore.
+    accantonamento e ``sinking`` e produce il saldo della busta dopo il pagamento (``today`` vale
+    come data di oggi, ``Europe/Rome`` se assente) invece della riga delle regole, senza leggere i
+    budget. Dopo aver costruito le regole dai budget Notion, se nessuna regola mensile e toccata non
+    si interroga il mese. La query copre solo il mese della data della spesa. ``recent`` sono le
+    spese salvate negli ultimi minuti nella stessa chat: si aggiungono alle righe lette da Notion se
+    non ci sono gia (deduplica per id di pagina, vale la versione letta da Notion; le voci senza id
+    di pagina o fuori dal mese si saltano). Ogni eccezione viene catturata: si chiama ``on_error``
+    (se dato) e si restituisce ``None``, senza mai rilanciare e senza esporre il messaggio
+    dell'errore.
 
     Il gateway ricevuto non viene chiuso: il chiamante puo passare una cache condivisa e resta lui
     a possederla.
     """
+    if today is None:
+        today = dt.datetime.now(ZoneInfo("Europe/Rome")).date()
     try:
         cfg = load_rules()
         row = _stored_from_saved(tx, url, NotionGateway._page_id_from_url(url))
@@ -82,8 +168,11 @@ def load_status_text(
         if cfg.envelopes_database_id is not None:
             envelopes = gateway.read_envelopes(cfg.envelopes_database_id)
             matcher = sinking_matcher(envelopes)
-            # Un pagamento collegato a una busta non e una spesa: niente riga di stato.
-            if classify(row, cfg.ledger, matcher) != "expense":
+            row_type = classify(row, cfg.ledger, matcher)
+            # Un pagamento collegato a una busta mostra il saldo della busta, non le regole.
+            if row_type == "sinking":
+                return _envelope_payment_text(gateway, cfg, row, envelopes, matcher, recent, today)
+            if row_type != "expense":
                 return None
         budgets = gateway.read_category_budgets()
         rules = (
