@@ -70,6 +70,8 @@ class ProcessResult:
     duplicate: bool = False
     plan_kind: Literal["single", "transfer"] = "single"
     incomplete: bool = False
+    # Solo per un piano incompleto: riga la cui scrittura ha avuto esito incerto.
+    uncertain: NotionTx | None = None
 
 
 class TransferRolledBackError(Exception):
@@ -182,7 +184,9 @@ class FinanceService:
                 # Difensivo: _incomplete_retry ha gia gestito i piani incompleti. Non toccare
                 # _last_saved: un tentativo respinto non deve spostare il bersaglio di /annulla.
                 log_event(log, "transfer_incomplete", count=len(cached.saved), repeated=True)
-                raise TransferIncompleteError(cached.saved, repeated=True)
+                raise TransferIncompleteError(
+                    cached.saved, repeated=True, uncertain=cached.uncertain
+                )
             log_event(log, "duplicate_transaction_skipped", parser=parser, count=len(plan))
             return ProcessResult(
                 saved=cached.saved,
@@ -217,6 +221,7 @@ class FinanceService:
                 parser=parser,
                 plan_kind=plan_kind,
                 incomplete=True,
+                uncertain=uncertain,
             )
             # Nessuna scadenza: finche le pagine restano, lo stesso piano non va riscritto.
             self.idempotency.set(key, result, ttl_seconds=math.inf)
@@ -262,7 +267,7 @@ class FinanceService:
                 log_event(log, "transfer_unblocked", count=len(record.saved))
                 continue
             log_event(log, "transfer_incomplete", count=len(record.saved), repeated=True)
-            return TransferIncompleteError(record.saved, repeated=True)
+            return TransferIncompleteError(record.saved, repeated=True, uncertain=record.uncertain)
         return None
 
     async def _all_pages_trashed(self, saved: list[SavedTransaction]) -> bool:

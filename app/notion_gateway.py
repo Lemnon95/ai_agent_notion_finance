@@ -656,14 +656,13 @@ class NotionGateway:
             props["Notes"] = {"rich_text": [{"type": "text", "text": {"content": tx.notes}}]}
 
         try:
-            page = cast(
-                dict[str, Any],
-                self.client.pages.create(parent={"database_id": self.db_id}, properties=props),
+            page: object = self.client.pages.create(
+                parent={"database_id": self.db_id}, properties=props
             )
         except HTTPResponseError as exc:
-            # 4xx: Notion ha rifiutato la richiesta, nessuna pagina creata. 5xx: esito ignoto.
-            # APIResponseError e una sottoclasse, quindi questo ramo copre entrambe.
-            if exc.status < 500:
+            # 4xx: Notion ha rifiutato la richiesta, nessuna pagina creata. Altri codici: esito
+            # ignoto. APIResponseError e una sottoclasse, quindi questo ramo copre entrambe.
+            if 400 <= exc.status < 500:
                 raise
             raise UncertainWriteError("Notion non ha confermato la creazione della pagina") from exc
         except httpx.ConnectError:
@@ -672,13 +671,16 @@ class NotionGateway:
             raise
         except Exception as exc:
             raise UncertainWriteError("Notion non ha confermato la creazione della pagina") from exc
-        url = page.get("url")
-        if isinstance(url, str):
-            return url
-        page_id = page.get("id")
-        if isinstance(page_id, str):
-            return self._page_url(page_id)
-        raise UncertainWriteError("Notion ha creato una pagina ma non ne ha indicato l'id")
+        # Risposta 2xx ma inutilizzabile: la pagina forse esiste, ma senza riferimento valido non
+        # si puo ne archiviare ne annullare.
+        if isinstance(page, dict):
+            url = page.get("url")
+            if isinstance(url, str) and url.strip():
+                return url
+            page_id = page.get("id")
+            if isinstance(page_id, str) and page_id.strip():
+                return self._page_url(page_id)
+        raise UncertainWriteError("Notion non ha restituito un riferimento valido alla pagina")
 
     def update_categories(
         self,
@@ -768,4 +770,5 @@ class NotionGateway:
         """True se la pagina indicata e archiviata o nel cestino di Notion."""
         page_id = self._page_id_from_url(url)
         page = cast(dict[str, Any], self.client.pages.retrieve(page_id=page_id))
-        return bool(page.get("archived") or page.get("in_trash"))
+        # Solo un vero booleano conferma: una risposta ambigua lascia il piano bloccato.
+        return page.get("archived") is True or page.get("in_trash") is True

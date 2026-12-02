@@ -37,7 +37,7 @@ from .finance_service import (
 )
 from .models import NotionTx
 from .month_report_service import ReportGateway, load_month_report
-from .notion_gateway import NotionGateway
+from .notion_gateway import NotionGateway, UncertainWriteError
 from .report_text import render_month_report
 from .settings import settings
 from .status_line_service import load_status_text
@@ -81,6 +81,11 @@ TRANSFER_ROLLED_BACK_TEXT = (
 EDITED_MESSAGE_TEXT = (
     "ℹ️ Ho visto la modifica, ma non cambio le spese già salvate. Per correggere usa /annulla e "
     "riscrivi la spesa."
+)
+
+UNCERTAIN_SAVE_TEXT = (
+    "⚠️ Notion non ha confermato il salvataggio: potrebbe averlo fatto lo stesso. Controlla in "
+    "Notion prima di riscrivere il messaggio, così non crei un doppione."
 )
 
 EDITED_NOT_LAST_TEXT = (
@@ -342,6 +347,8 @@ def _row_description(tx: NotionTx) -> str:
 
 def _user_error_message(e: Exception) -> str:
     """Traduce un'eccezione del servizio nel messaggio Telegram per l'utente."""
+    if isinstance(e, UncertainWriteError):
+        return UNCERTAIN_SAVE_TEXT
     if isinstance(e, TransferRolledBackError):
         if e.uncertain is None:
             return TRANSFER_ROLLED_BACK_TEXT
