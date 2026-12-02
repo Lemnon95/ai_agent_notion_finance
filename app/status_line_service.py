@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from .analysis.envelopes import sinking_matcher
 from .analysis.errors import InvalidDataError
@@ -26,12 +26,32 @@ from .month_report_service import ReportGateway
 from .notion_gateway import NotionGateway
 
 
+def _norm_id(page_id: str) -> str:
+    """Id di pagina senza trattini e in minuscolo, per confrontare le righe lette da Notion."""
+    return page_id.replace("-", "").lower()
+
+
+def _stored_from_saved(tx: NotionTx, url: str, page_id: str) -> StoredTx:
+    """Riga ``StoredTx`` costruita dai dati appena salvati e dal loro URL."""
+    return StoredTx(
+        page_id=page_id,
+        name=tx.description,
+        amount=tx.amount,
+        date=tx.date,
+        accounts=(tx.account,),
+        outcome_categories=tuple(tx.outcome_categories or ()),
+        income_categories=tuple(tx.income_categories or ()),
+        url=url,
+    )
+
+
 def load_status_text(
     open_gateway: Callable[[], ReportGateway],
     load_rules: Callable[[], FinanceRules],
     tx: NotionTx,
     url: str,
     *,
+    recent: Sequence[tuple[NotionTx, str]] = (),
     on_error: Callable[[Exception], None] | None = None,
 ) -> str | None:
     """
@@ -42,21 +62,18 @@ def load_status_text(
     subito dopo l'apertura (prima dei budget), una volta sola: un pagamento collegato a un
     accantonamento e ``sinking`` e non produce riga di stato. Dopo aver costruito le regole dai
     budget Notion, se nessuna regola mensile e toccata non si interroga il mese. La query copre solo
-    il mese della data della spesa. Ogni eccezione viene catturata: si chiama ``on_error`` (se dato)
-    e si restituisce ``None``, senza mai rilanciare e senza esporre il messaggio dell'errore.
+    il mese della data della spesa. ``recent`` sono le spese salvate negli ultimi minuti nella
+    stessa chat: si aggiungono alle righe lette da Notion se non ci sono gia (deduplica per id di
+    pagina, vale la versione letta da Notion; le voci senza id di pagina o fuori dal mese si
+    saltano). Ogni eccezione viene catturata: si chiama ``on_error`` (se dato) e si restituisce
+    ``None``, senza mai rilanciare e senza esporre il messaggio dell'errore.
+
+    Il gateway ricevuto non viene chiuso: il chiamante puo passare una cache condivisa e resta lui
+    a possederla.
     """
     try:
         cfg = load_rules()
-        row = StoredTx(
-            page_id=NotionGateway._page_id_from_url(url),
-            name=tx.description,
-            amount=tx.amount,
-            date=tx.date,
-            accounts=(tx.account,),
-            outcome_categories=tuple(tx.outcome_categories or ()),
-            income_categories=tuple(tx.income_categories or ()),
-            url=url,
-        )
+        row = _stored_from_saved(tx, url, NotionGateway._page_id_from_url(url))
         if classify(row, cfg.ledger) != "expense" or row.date is None:
             return None
 
@@ -102,6 +119,23 @@ def load_status_text(
             for other in gateway.query_transactions(start - day, end + day)
             if other.date is not None and start <= other.date <= end
         ]
+        # Notion puo non mostrare ancora una pagina salvata pochi istanti prima: le spese recenti
+        # della chat entrano nel calcolo se non sono gia tra le righe lette (vale la versione di
+        # Notion) e se non sono la riga stessa.
+        saved_id = _norm_id(row.page_id)
+        seen = {_norm_id(other.page_id) for other in rows}
+        for recent_tx, recent_url in recent:
+            try:
+                recent_id = NotionGateway._page_id_from_url(recent_url)
+            except (TypeError, ValueError):
+                continue
+            normalized = _norm_id(recent_id)
+            if normalized == saved_id or normalized in seen:
+                continue
+            if recent_tx.date is None or not start <= recent_tx.date <= end:
+                continue
+            rows.append(_stored_from_saved(recent_tx, recent_url, recent_id))
+            seen.add(normalized)
         # Una riga con categoria o conto non riconosciuti potrebbe toccare le stesse regole: niente
         # stato basato su dati incompleti.
         if any(any(other.unresolved_relations.values()) for other in rows):

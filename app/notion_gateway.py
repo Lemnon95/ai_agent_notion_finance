@@ -76,6 +76,13 @@ class NotionGateway:
         self._title_id_cache: dict[str, dict[str, str]] = {}
         # db relazionato -> {id pagina senza trattini -> titolo}; include anche i titoli duplicati.
         self._id_title_cache: dict[str, dict[str, str]] = {}
+        # DB i cui titoli sono stati letti durante la query del mese in corso: un id non risolto
+        # non fa rileggere un DB gia letto in questa query (al massimo una rilettura per DB).
+        self._fresh_title_dbs: set[str] = set()
+
+    def close(self) -> None:
+        """Chiude il client HTTP di Notion (il gateway non e piu utilizzabile)."""
+        self.client.close()
 
     @staticmethod
     def _page_id_from_url(url: str) -> str:
@@ -131,26 +138,40 @@ class NotionGateway:
         parts = cast(list[dict[str, Any]], tp.get("title") or [])
         return "".join(p.get("plain_text", "") for p in parts).strip()
 
-    def _list_titles_from_relation(self, prop_name: str, title_prop: str = "Name") -> list[str]:
-        db_id = self._relation_db_id(prop_name)
-        titles: list[str] = []
-        title_ids: dict[str, str] = {}
-        id_titles: dict[str, str] = {}
+    def _query_all_pages(
+        self, db_id: str, *, filter_properties: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Tutte le pagine di un database relazionato, con le sole property richieste."""
+        pages: list[dict[str, Any]] = []
         cursor: str | None = None
         while True:
-            q = cast(
-                dict[str, Any],
-                self.client.databases.query(database_id=db_id, start_cursor=cursor, page_size=100),
-            )
-            for page in cast(list[dict[str, Any]], q.get("results", [])):
-                name = self._extract_title(page, title_prop=title_prop)
-                if name:
-                    titles.append(name)
-                    title_ids.setdefault(name, cast(str, page["id"]))
-                    id_titles[self._norm_id(cast(str, page["id"]))] = name
+            kwargs: dict[str, Any] = {
+                "database_id": db_id,
+                "start_cursor": cursor,
+                "page_size": 100,
+            }
+            if filter_properties is not None:
+                kwargs["filter_properties"] = filter_properties
+            q = cast(dict[str, Any], self.client.databases.query(**kwargs))
+            pages.extend(cast(list[dict[str, Any]], q.get("results", [])))
             cursor = _next_cursor(q)
             if cursor is None:
                 break
+        return pages
+
+    def _fill_title_caches(
+        self, db_id: str, pages: list[dict[str, Any]], title_prop: str = "Name"
+    ) -> list[str]:
+        """Riempie le cache titolo/id del database dalle pagine (stesse regole di sempre)."""
+        titles: list[str] = []
+        title_ids: dict[str, str] = {}
+        id_titles: dict[str, str] = {}
+        for page in pages:
+            name = self._extract_title(page, title_prop=title_prop)
+            if name:
+                titles.append(name)
+                title_ids.setdefault(name, cast(str, page["id"]))
+                id_titles[self._norm_id(cast(str, page["id"]))] = name
         # dedup preservando ordine
         seen: set[str] = set()
         out: list[str] = []
@@ -161,6 +182,12 @@ class NotionGateway:
         self._title_id_cache[db_id] = {name: title_ids[name] for name in out}
         self._id_title_cache[db_id] = id_titles
         return out
+
+    def _list_titles_from_relation(self, prop_name: str, title_prop: str = "Name") -> list[str]:
+        db_id = self._relation_db_id(prop_name)
+        pages = self._query_all_pages(db_id, filter_properties=["title"])
+        self._fresh_title_dbs.add(db_id)
+        return self._fill_title_caches(db_id, pages, title_prop=title_prop)
 
     def read_taxonomy(self) -> Taxonomy:
         """Legge accounts/outcome/income dai DB relazionati (titolo 'Name')."""
@@ -201,45 +228,57 @@ class NotionGateway:
         # schema (report UNKNOWN), mai "nessun budget".
         db = cast(dict[str, Any], self.client.databases.retrieve(db_id))
         schema = cast(dict[str, Any], db.get("properties", {}))
-        if cast(dict[str, Any], schema.get("Name") or {}).get("type") != "title":
+        name_schema = cast(dict[str, Any], schema.get("Name") or {})
+        budget_schema = cast(dict[str, Any], schema.get("Budget") or {})
+        if name_schema.get("type") != "title":
             raise InvalidDataError("nel database delle categorie Outcome manca la colonna Name")
-        if cast(dict[str, Any], schema.get("Budget") or {}).get("type") != "number":
+        if budget_schema.get("type") != "number":
             raise InvalidDataError(
                 "nel database delle categorie Outcome manca la colonna Budget di tipo numero"
             )
+        # Con gli id delle property a disposizione Notion restituisce solo Name e Budget: la
+        # lettura scende da ~3,5 s a ~0,4 s. Senza id si legge tutto, come prima.
+        name_id = name_schema.get("id")
+        budget_id = budget_schema.get("id")
+        filter_properties: list[str] | None = None
+        if isinstance(name_id, str) and name_id and isinstance(budget_id, str) and budget_id:
+            filter_properties = [name_id, budget_id]
+        pages = self._query_all_pages(db_id, filter_properties=filter_properties)
+        # Se Notion non restituisce la property Budget non si perde nessun budget in silenzio: si
+        # rifa una volta la lettura completa.
+        if filter_properties is not None and any(
+            "Budget" not in cast(dict[str, Any], page.get("properties", {})) for page in pages
+        ):
+            pages = self._query_all_pages(db_id)
+        budgets = self._budgets_from_pages(pages)
+        # I titoli Outcome sono gia qui: la query del mese non rilegge lo stesso database.
+        self._fill_title_caches(db_id, pages)
+        return budgets
+
+    def _budgets_from_pages(self, pages: list[dict[str, Any]]) -> dict[str, Decimal]:
+        """Converte le pagine del DB categorie nei budget validati (stesse regole di sempre)."""
         budgets: dict[str, Decimal] = {}
         without_budget: set[str] = set()
-        cursor: str | None = None
-        while True:
-            q = cast(
-                dict[str, Any],
-                self.client.databases.query(database_id=db_id, start_cursor=cursor, page_size=100),
+        for page in pages:
+            name = self._extract_title(page)
+            if not name:
+                continue
+            props = cast(dict[str, Any], page.get("properties", {}))
+            budget_prop = cast(dict[str, Any], props.get("Budget") or {})
+            number = budget_prop.get("number")
+            if budget_prop.get("type") != "number" or number is None:
+                without_budget.add(name)
+                continue
+            budget = (
+                Decimal(str(number))
+                if isinstance(number, int | float) and not isinstance(number, bool)
+                else None
             )
-            for page in cast(list[dict[str, Any]], q.get("results", [])):
-                name = self._extract_title(page)
-                if not name:
-                    continue
-                props = cast(dict[str, Any], page.get("properties", {}))
-                budget_prop = cast(dict[str, Any], props.get("Budget") or {})
-                number = budget_prop.get("number")
-                if budget_prop.get("type") != "number" or number is None:
-                    without_budget.add(name)
-                    continue
-                budget = (
-                    Decimal(str(number))
-                    if isinstance(number, int | float) and not isinstance(number, bool)
-                    else None
-                )
-                if budget is None or not budget.is_finite():
-                    raise InvalidDataError(f"Budget non valido per la categoria '{name}'")
-                if name in budgets and budgets[name] != budget:
-                    raise InvalidDataError(
-                        f"Categoria '{name}' duplicata in Notion con budget diversi"
-                    )
-                budgets[name] = budget
-            cursor = _next_cursor(q)
-            if cursor is None:
-                break
+            if budget is None or not budget.is_finite():
+                raise InvalidDataError(f"Budget non valido per la categoria '{name}'")
+            if name in budgets and budgets[name] != budget:
+                raise InvalidDataError(f"Categoria '{name}' duplicata in Notion con budget diversi")
+            budgets[name] = budget
         ambiguous = sorted(without_budget & set(budgets))
         if ambiguous:
             raise InvalidDataError(
@@ -444,13 +483,8 @@ class NotionGateway:
             moment = moment.astimezone(LOCAL_TZ)
         return moment.date()
 
-    def _relation_titles(self, prop_name: str, ids: list[str]) -> tuple[list[str], list[str]]:
-        """Risolve gli id di una relation nei titoli; ritorna (titoli, id non risolti)."""
-        if not ids:
-            return [], []
-        db_id = self._relation_db_id(prop_name)
-        if db_id not in self._id_title_cache:
-            self._list_titles_from_relation(prop_name)  # una sola lettura per DB
+    def _resolve_titles(self, db_id: str, ids: list[str]) -> tuple[list[str], list[str]]:
+        """Risolve gli id con i titoli gia in cache, senza toccare Notion."""
         id_titles = self._id_title_cache.get(db_id, {})
         titles: list[str] = []
         unresolved: list[str] = []
@@ -460,6 +494,21 @@ class NotionGateway:
                 unresolved.append(rid)
             else:
                 titles.append(title)
+        return titles, unresolved
+
+    def _relation_titles(self, prop_name: str, ids: list[str]) -> tuple[list[str], list[str]]:
+        """Risolve gli id di una relation nei titoli; ritorna (titoli, id non risolti)."""
+        if not ids:
+            return [], []
+        db_id = self._relation_db_id(prop_name)
+        if db_id not in self._id_title_cache:
+            self._list_titles_from_relation(prop_name)  # una sola lettura per DB
+        titles, unresolved = self._resolve_titles(db_id, ids)
+        # Un id sconosciuto puo essere una categoria creata dopo la lettura: una sola rilettura per
+        # DB e per query (un gateway nuovo ha gia letto i titoli, quindi non rilegge).
+        if unresolved and db_id not in self._fresh_title_dbs:
+            self._list_titles_from_relation(prop_name)
+            titles, unresolved = self._resolve_titles(db_id, ids)
         return titles, unresolved
 
     def _stored_tx_from_page(self, page: dict[str, Any]) -> StoredTx:
@@ -520,6 +569,7 @@ class NotionGateway:
         """
         if start > end:
             raise ValueError(f"Intervallo non valido: {start} > {end}")
+        self._fresh_title_dbs.clear()
         self._require_tx_schema()
         flt: dict[str, Any] = {
             "and": [

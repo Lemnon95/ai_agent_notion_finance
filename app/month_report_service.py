@@ -43,6 +43,21 @@ class ReportGateway(Protocol):
         ...
 
 
+def close_gateway(gateway: object) -> None:
+    """
+    Chiude il client HTTP di un gateway aperto per un report, se ha un ``close``.
+
+    Un gateway finto nei test puo non avere ``close``: in quel caso non si fa nulla. Un errore di
+    chiusura viene ignorato: la chiusura non deve mai rompere il report ne chiamare ``on_error``.
+    """
+    close = getattr(gateway, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - chiudere non deve mai propagare
+            pass
+
+
 def load_month_report(
     open_gateway: Callable[[], ReportGateway],
     cfg: FinanceRules,
@@ -76,6 +91,7 @@ def load_month_report(
     envelopes: list[Envelope] = []
     undated_count: int | None = None
     rules: tuple[Rule, ...] = cfg.rules
+    gateway: ReportGateway | None = None
     try:
         gateway = open_gateway()
         budgets = gateway.read_category_budgets()
@@ -107,6 +123,7 @@ def load_month_report(
             + cfg.rules
         )
     except InvalidDataError as exc:
+        close_gateway(gateway)
         if on_error is not None:
             on_error(exc)
         return unknown_month_report(
@@ -119,6 +136,7 @@ def load_month_report(
             problem=ReportProblem(kind="invalid_data", detail=str(exc)),
         )
     except Exception as exc:  # noqa: BLE001 - il messaggio potrebbe contenere dati
+        close_gateway(gateway)
         if on_error is not None:
             on_error(exc)
         return unknown_month_report(
@@ -130,6 +148,9 @@ def load_month_report(
             exclusions=cfg.budget_exclusions,
             problem=ReportProblem(kind="unreachable"),
         )
+
+    # Il client del gateway aperto per questo report non serve piu: si chiude prima di costruire.
+    close_gateway(gateway)
 
     problem: ReportProblem | None = None
     try:
