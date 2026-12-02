@@ -485,7 +485,8 @@ def _run(
         ),
         args=[],
     )
-    asyncio.run(bot.cmd_accantonamenti(update, context))
+    handler: Any = bot.cmd_accantonamenti
+    asyncio.run(handler(update, context))
     return message
 
 
