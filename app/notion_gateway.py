@@ -43,6 +43,8 @@ ENVELOPE_PROPS = {
     "Parole chiave": "rich_text",
     "Attivo": "checkbox",
 }
+# Property facoltativa (dal 2026-12-02): se manca nel DB ogni riga e un ciclo in corso.
+ENVELOPE_CLOSED_PROP = "Chiusa il"
 
 
 class StalePageError(RuntimeError):
@@ -318,6 +320,9 @@ class NotionGateway:
         o di tipo diverso solleva ``InvalidDataError``, cosi un database rinominato o malformato
         non passa mai per "nessuna busta". Nelle righe attive ogni property deve avere il tipo
         atteso. I messaggi d'errore nominano solo la busta e la property, mai i valori.
+
+        La property ``Chiusa il`` (fine del ciclo) e facoltativa: se il DB non la ha ogni riga e un
+        ciclo in corso; se la ha deve essere di tipo ``date`` e si legge in ogni riga attiva.
         """
         db = cast(dict[str, Any], self.client.databases.retrieve(database_id))
         schema = cast(dict[str, Any], db.get("properties", {}))
@@ -327,6 +332,14 @@ class NotionGateway:
                 raise InvalidDataError(
                     f"DB delle buste: property '{prop_name}' mancante o di tipo {actual!r}, "
                     f"atteso '{expected}'"
+                )
+        has_closed = ENVELOPE_CLOSED_PROP in schema
+        if has_closed:
+            actual = cast(dict[str, Any], schema.get(ENVELOPE_CLOSED_PROP) or {}).get("type")
+            if actual != "date":
+                raise InvalidDataError(
+                    f"DB delle buste: property '{ENVELOPE_CLOSED_PROP}' di tipo {actual!r}, "
+                    "atteso 'date'"
                 )
         envelopes: list[Envelope] = []
         cursor: str | None = None
@@ -338,7 +351,7 @@ class NotionGateway:
                 ),
             )
             for page in cast(list[dict[str, Any]], q.get("results", [])):
-                envelope = self._envelope_from_page(page)
+                envelope = self._envelope_from_page(page, has_closed=has_closed)
                 if envelope is not None:
                     envelopes.append(envelope)
             cursor = _next_cursor(q)
@@ -355,8 +368,14 @@ class NotionGateway:
             name = ""
         return f"'{name}'" if name else cast(str, page["id"])
 
-    def _envelope_from_page(self, page: dict[str, Any]) -> Envelope | None:
-        """Converte una pagina Notion in ``Envelope``; ``None`` se la riga non e attiva."""
+    def _envelope_from_page(
+        self, page: dict[str, Any], *, has_closed: bool = False
+    ) -> Envelope | None:
+        """
+        Converte una pagina Notion in ``Envelope``; ``None`` se la riga non e attiva.
+
+        ``has_closed`` dice se il DB ha la property ``Chiusa il``: solo allora la si legge.
+        """
         props = cast(dict[str, Any], page.get("properties", {}))
         page_id = cast(str, page["id"])
         active = cast(dict[str, Any] | None, props.get("Attivo"))
@@ -400,6 +419,7 @@ class NotionGateway:
         initial_date = self._envelope_date(props, "Data saldo iniziale", name, required=True)
         due_date = self._envelope_date(props, "Scadenza", name)
         keywords = self._envelope_keywords(props, name)
+        closed_on = self._envelope_date(props, ENVELOPE_CLOSED_PROP, name) if has_closed else None
 
         return Envelope(
             page_id=page_id,
@@ -412,6 +432,7 @@ class NotionGateway:
             period_months=period_months,
             manual_quota=manual_quota,
             keywords=keywords,
+            closed_on=closed_on,
         )
 
     @staticmethod

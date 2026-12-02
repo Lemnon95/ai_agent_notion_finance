@@ -51,7 +51,15 @@ CODE_LABELS = {
 ENVELOPE_FLAG_WORDS: dict[EnvelopeFlag, str] = {
     "uncovered": "scoperta",
     "to_rebase": "da ribasare",
+    "closed": "ciclo chiuso",
 }
+
+# Procedura di ribasamento (blocco envelope-cycles): mostrata quando una busta e da ribasare.
+REBASE_HINT = (
+    "Per ribasare una busta: in Notion scrivi la data del ribasamento in «Chiusa il» sulla riga "
+    "attuale e crea una nuova riga con lo stesso nome, quella data in «Data saldo iniziale» e il "
+    "saldo di quel giorno in «Saldo iniziale» (più nuova scadenza e importo previsto)."
+)
 
 
 def _money(value: Decimal | None) -> str:
@@ -83,16 +91,22 @@ def _envelope_line(envelope: EnvelopeReport) -> str:
         icon = "❌"
     elif "to_rebase" in envelope.flags:
         icon = "⚠️"
+    elif "closed" in envelope.flags:
+        icon = "🔒"
     else:
         icon = "✅"
     state = ", ".join(ENVELOPE_FLAG_WORDS[flag] for flag in envelope.flags) or "ok"
+    notes = ["bankroll"] if envelope.kind == "bankroll" else []
+    if envelope.closed_on is not None:
+        notes.append(f"chiusa il {fmt_date(envelope.closed_on)}")
+    label = f"{envelope.name} ({', '.join(notes)})" if notes else envelope.name
     if envelope.kind == "bankroll":
         movements = (
             f"uscite {fmt_amount_eur(envelope.month_out)}, "
             f"entrate {fmt_amount_eur(envelope.month_in)}"
         )
         return (
-            f"{icon} {envelope.name} (bankroll): saldo {fmt_amount_eur(envelope.balance)} "
+            f"{icon} {label}: saldo {fmt_amount_eur(envelope.balance)} "
             f"— nel mese: {movements} — {state}"
         )
     movements = (
@@ -101,7 +115,7 @@ def _envelope_line(envelope: EnvelopeReport) -> str:
         f"rimborsi {fmt_amount_eur(envelope.month_in)}"
     )
     return (
-        f"{icon} {envelope.name}: saldo {fmt_amount_eur(envelope.balance)} "
+        f"{icon} {label}: saldo {fmt_amount_eur(envelope.balance)} "
         f"— quota {_money(envelope.quota)} al mese; nel mese: {movements} — {state}"
     )
 
@@ -179,6 +193,8 @@ def _ok_lines(report: MonthReport) -> list[str]:
     if report.envelopes:
         lines.extend(["", "Buste:"])
         lines.extend(_envelope_line(envelope) for envelope in report.envelopes)
+        if any("to_rebase" in envelope.flags for envelope in report.envelopes):
+            lines.append(REBASE_HINT)
 
     lines.extend(["", "Spese per categoria:"])
     if report.expense_by_category:
