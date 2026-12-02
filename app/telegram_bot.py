@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -38,6 +39,8 @@ from .finance_service import (
 from .models import NotionTx
 from .month_report_service import ReportGateway, load_month_report
 from .notion_gateway import NotionGateway, UncertainWriteError
+from .recent_saves import RecentSaves
+from .report_cache import CachedReportGateway
 from .report_text import render_month_report
 from .settings import settings
 from .status_line_service import load_status_text
@@ -123,12 +126,13 @@ async def cmd_annulla(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # ancora in calcolo per questa chat va inviata: potrebbe contare la spesa annullata.
     bot_data = context.application.bot_data
     undoing = cast(set[int | None], bot_data.setdefault("undo_pending_chats", set()))
-    undone_urls = cast(set[str], bot_data.setdefault("undone_urls", set()))
     undoing.add(chat_id)
     try:
         undone = await service.undo_last(chat_id)
-        undone_urls.update(saved.url for saved in undone)
+        undone_urls = [saved.url for saved in undone]
+        _mark_undone(bot_data, undone_urls)
         if undone:
+            _recent_saves(bot_data).remove_urls(undone_urls)
             _last_saved_messages(bot_data).pop(chat_id, None)
     except Exception as e:
         log.exception("Errore durante /annulla: %s", e)
@@ -201,6 +205,23 @@ _HANDLED_UPDATE_FIELDS = ("message", "edited_message", "callback_query")
 
 # Rifiuti in invio contemporaneamente; oltre il limite si scartano (niente coda infinita).
 MAX_PENDING_REFUSALS = 20
+
+# Una riga di stato programmata da piu di questa soglia non viene piu inviata: ormai e troppo
+# tardi per essere utile all'utente. Deve restare minore di UNDONE_URLS_TTL_SECONDS: cosi ogni
+# riga di stato ancora in attesa e piu giovane del TTL degli annullamenti e non puo contare una
+# spesa annullata di cui la memoria si e gia dimenticata.
+STATUS_MAX_AGE_SECONDS: float = 180.0
+
+# Un URL annullato resta in memoria per questo tempo; a ogni annullamento si scartano le voci piu
+# vecchie, cosi il dizionario non cresce senza limite. L'invariante TTL > eta massima della riga di
+# stato (vedi sopra) tiene in piedi la garanzia: nessuna riga di stato che conta una spesa
+# annullata viene inviata.
+UNDONE_URLS_TTL_SECONDS: float = 600.0
+
+
+def _clock() -> float:
+    """Istante corrente monotono; i test lo sostituiscono con ``monkeypatch.setattr``."""
+    return time.monotonic()
 
 
 def _is_shared_chat(update: Update) -> bool:
@@ -417,6 +438,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     if not result.duplicate:
         _remember_last_saved_message(context, chat_id, getattr(msg, "message_id", None))
+        # La pagina esiste gia: ricordala prima di confermare, cosi la riga di stato della prossima
+        # spesa la conta anche se la conferma fallisce o Notion non la mostra ancora.
+        _recent_saves(context.application.bot_data).add(
+            chat_id, [(saved.tx, saved.url) for saved in result.saved]
+        )
 
     # Da qui in poi la pagina Notion e gia stata creata: non mandare messaggi di fallimento
     # che potrebbero spingere l'utente a ritentare e duplicare la transazione.
@@ -475,6 +501,41 @@ def _remember_last_saved_message(
     _last_saved_messages(context.application.bot_data)[chat_id] = message_id
 
 
+def _status_gateway(bot_data: dict[str, Any]) -> CachedReportGateway:
+    """Cache condivisa del gateway della riga di stato, creata al primo uso nel processo."""
+    cache = cast(CachedReportGateway | None, bot_data.get("status_gateway"))
+    if cache is None:
+        cache = CachedReportGateway(
+            cast(Callable[[], ReportGateway], bot_data["report_gateway_factory"])
+        )
+        bot_data["status_gateway"] = cache
+    return cache
+
+
+def _recent_saves(bot_data: dict[str, Any]) -> RecentSaves:
+    """Memoria delle spese appena salvate per chat, creata al primo uso."""
+    memory = cast(RecentSaves | None, bot_data.get("recent_saves"))
+    if memory is None:
+        memory = RecentSaves(clock=lambda: _clock())
+        bot_data["recent_saves"] = memory
+    return memory
+
+
+def _undone_urls(bot_data: dict[str, Any]) -> dict[str, float]:
+    """URL annullati con l'istante dell'annullamento, creato al primo uso."""
+    return cast(dict[str, float], bot_data.setdefault("undone_urls", {}))
+
+
+def _mark_undone(bot_data: dict[str, Any], urls: list[str]) -> None:
+    """Registra gli URL annullati adesso, scartando le voci piu vecchie del TTL."""
+    now = _clock()
+    undone = _undone_urls(bot_data)
+    for url in [url for url, at in undone.items() if now - at > UNDONE_URLS_TTL_SECONDS]:
+        del undone[url]
+    for url in urls:
+        undone[url] = now
+
+
 def _schedule_status_line(
     update: Update, context: ContextTypes.DEFAULT_TYPE, result: ProcessResult
 ) -> None:
@@ -483,7 +544,10 @@ def _schedule_status_line(
 
     Solo per una singola spesa effettiva (non duplicato, non trasferimento, una riga ``outcome``) e
     solo per gli utenti autorizzati in chat privata, come i comandi di budget. Il lavoro gira in un
-    task separato: la conferma e gia partita e non aspetta Notion.
+    task separato: la conferma e gia partita e non aspetta Notion. La riga usa la cache condivisa
+    del gateway e lo snapshot delle altre spese recenti della chat; ``still_valid`` verifica prima
+    di ogni invio che nessuna di quelle spese sia stata annullata e che la riga non sia diventata
+    troppo vecchia.
     """
     msg = update.effective_message
     if msg is None:
@@ -494,19 +558,29 @@ def _schedule_status_line(
         return
     if _refusal(update, context) is not None:
         return
-    open_gateway = cast(
-        Callable[[], ReportGateway], context.application.bot_data["report_gateway_factory"]
-    )
     bot_data = context.application.bot_data
-    undone_urls = cast(set[str], bot_data.setdefault("undone_urls", set()))
-    undoing = cast(set[int | None], bot_data.setdefault("undo_pending_chats", set()))
     chat_id = update.effective_chat.id if update.effective_chat else None
+    cache = _status_gateway(bot_data)
+    saved = result.saved[0]
+    recent = _recent_saves(bot_data).others(chat_id, exclude_url=saved.url)
+    scheduled_at = _clock()
+    undoing = cast(set[int | None], bot_data.setdefault("undo_pending_chats", set()))
+    counted_urls = [saved.url, *(url for _, url in recent)]
 
     def still_valid() -> bool:
-        return result.saved[0].url not in undone_urls and chat_id not in undoing
+        if chat_id in undoing:
+            return False
+        if _clock() - scheduled_at > STATUS_MAX_AGE_SECONDS:
+            return False
+        undone = _undone_urls(bot_data)
+        return all(url not in undone for url in counted_urls)
+
+    def open_gateway() -> ReportGateway:
+        return cache
 
     context.application.create_task(
-        _send_status_line(msg, open_gateway, result.saved[0], still_valid), update=update
+        _send_status_line(msg, open_gateway, saved, still_valid, recent=recent),
+        update=update,
     )
 
 
@@ -515,14 +589,17 @@ async def _send_status_line(
     open_gateway: Callable[[], ReportGateway],
     saved: SavedTransaction,
     still_valid: Callable[[], bool],
+    *,
+    recent: Sequence[tuple[NotionTx, str]] = (),
 ) -> None:
     """
     Calcola e invia la riga di stato, senza mai propagare errori ne mandare messaggi di errore.
 
     ``load_finance_rules`` si legge dal namespace del modulo al momento della chiamata, cosi i test
-    possono sostituirlo. Nel log finisce solo il tipo dell'eccezione, mai il messaggio. Prima di
-    ogni parte ``still_valid`` dice se la spesa e ancora valida (nessun /annulla in corso o
-    riuscito).
+    possono sostituirlo. Nel log finisce solo il tipo dell'eccezione, mai il messaggio. ``recent``
+    sono le altre spese appena salvate nella chat: entrano nel calcolo se Notion non le mostra
+    ancora. Prima di ogni parte ``still_valid`` dice se la riga e ancora valida (nessun /annulla in
+    corso o riuscito su una spesa contata, e non troppo tempo dall'invio programmato).
     """
 
     def on_error(exc: Exception) -> None:
@@ -535,6 +612,7 @@ async def _send_status_line(
             load_finance_rules,
             saved.tx,
             saved.url,
+            recent=recent,
             on_error=on_error,
         )
     except Exception as exc:  # noqa: BLE001 - il calcolo non deve rompere nulla
@@ -628,6 +706,17 @@ async def _post_init(app: Application[Any, Any, Any, Any, Any, Any]) -> None:
     await app.bot.set_my_commands(BOT_COMMANDS)
 
 
+async def _post_shutdown(app: Application[Any, Any, Any, Any, Any, Any]) -> None:
+    """Chiude la cache della riga di stato, se aperta; nessun errore viene propagato."""
+    cache = cast(CachedReportGateway | None, app.bot_data.get("status_gateway"))
+    if cache is None:
+        return
+    try:
+        await asyncio.to_thread(cache.close)
+    except Exception as exc:  # noqa: BLE001 - la chiusura non deve mai far fallire lo shutdown
+        log.warning("Chiusura della cache della riga di stato fallita: %s", type(exc).__name__)
+
+
 def build_application(
     service: FinanceService | None = None,
 ) -> Application[Any, Any, Any, Any, Any, Any]:
@@ -640,6 +729,7 @@ def build_application(
         Application.builder()
         .token(settings.telegram_bot_token.get_secret_value())
         .post_init(_post_init)
+        .post_shutdown(_post_shutdown)
         .build()
     )
     app.bot_data["finance_service"] = finance_service
