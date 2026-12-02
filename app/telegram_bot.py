@@ -12,9 +12,11 @@ from telegram import BotCommand, Message, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
+    ApplicationHandlerStop,
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -65,10 +67,10 @@ RULES_INVALID_TEXT = (
 
 REPORT_ERROR_TEXT = "❔ Non sono riuscito a calcolare lo stato del mese: riprova più tardi."
 
-UNAUTHORIZED_TEXT = "🔒 Questo comando è riservato al proprietario del bot, in chat privata."
+UNAUTHORIZED_TEXT = "🔒 Questo bot è privato: risponde solo al suo proprietario, in chat privata."
 
-COMMANDS_DISABLED_TEXT = (
-    "🔒 /budget e /report sono disattivati: aggiungi il tuo id Telegram ({user_id}) a "
+BOT_CLOSED_TEXT = (
+    "🔒 Il bot è chiuso: aggiungi il tuo id Telegram ({user_id}) a "
     "TELEGRAM_ALLOWED_USER_IDS nel file .env e riavvia il bot."
 )
 
@@ -155,24 +157,75 @@ def _command_parts(
     return split_message(text)
 
 
+BUSINESS_UPDATE_FIELDS = (
+    "business_connection",
+    "business_message",
+    "edited_business_message",
+    "deleted_business_messages",
+)
+
+
+def _is_business(update: Update) -> bool:
+    """Vero se l'update arriva da Telegram Business (chat privata condivisa con un terzo)."""
+    if any(getattr(update, field, None) is not None for field in BUSINESS_UPDATE_FIELDS):
+        return True
+    # I test esistenti passano ``SimpleNamespace`` al posto di ``Update``: sempre ``getattr``.
+    message = update.effective_message
+    return message is not None and bool(getattr(message, "business_connection_id", None))
+
+
 def _refusal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str | None:
-    """Messaggio di rifiuto se chi scrive non puo vedere i conti, altrimenti ``None``."""
+    """Messaggio di rifiuto se chi scrive non può usare il bot, altrimenti ``None``."""
     chat = update.effective_chat
     if chat is None or chat.type != "private":
         return UNAUTHORIZED_TEXT
-    # Una chat Business e privata ma la vede anche l'altro partecipante: niente conti li.
-    message = update.effective_message
-    if message is not None and getattr(message, "business_connection_id", None):
+    # Una chat Business è privata ma la vede anche l'altro partecipante: nessuna risposta lì.
+    if _is_business(update):
         return UNAUTHORIZED_TEXT
     allowed = cast(
         frozenset[int], context.application.bot_data.get("allowed_user_ids", frozenset())
     )
     user_id = update.effective_user.id if update.effective_user else None
     if not allowed:
-        return COMMANDS_DISABLED_TEXT.format(user_id="sconosciuto" if user_id is None else user_id)
+        return BOT_CLOSED_TEXT.format(user_id="sconosciuto" if user_id is None else user_id)
     if user_id is None or user_id not in allowed:
         return UNAUTHORIZED_TEXT
     return None
+
+
+async def access_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Unico controllo di accesso davanti a tutti gli handler (gruppo ``-1``).
+
+    Ammessi solo gli id di ``TELEGRAM_ALLOWED_USER_IDS``, solo in chat privata e mai in chat
+    Telegram Business. Se l'update è rifiutato solleva sempre ``ApplicationHandlerStop``, anche se
+    il calcolo del rifiuto o l'invio della risposta falliscono: senza di esso python-telegram-bot
+    passerebbe l'update ai gruppi successivi e un handler girerebbe comunque. Nei log entra solo il
+    tipo dell'eccezione, mai il messaggio (può contenere l'URL con il token).
+    """
+    try:
+        refusal = _refusal(update, context)
+    except Exception as exc:  # noqa: BLE001 - in caso di errore il bot resta chiuso
+        log.warning("Controllo di accesso fallito: %s", type(exc).__name__)
+        refusal = UNAUTHORIZED_TEXT
+    if refusal is None:
+        return
+    try:
+        chat = update.effective_chat
+        answerable = chat is not None and chat.type == "private" and not _is_business(update)
+        query = update.callback_query
+        message = update.effective_message
+        if query is not None:
+            # In gruppi e chat Business la query va comunque chiusa, ma senza testo.
+            if answerable:
+                await query.answer(text=refusal)
+            else:
+                await query.answer()
+        elif answerable and message is not None:
+            await message.reply_text(refusal)
+    except Exception as exc:  # noqa: BLE001 - un invio fallito non deve sbloccare gli handler
+        log.warning("Invio del rifiuto fallito: %s", type(exc).__name__)
+    raise ApplicationHandlerStop
 
 
 async def _send(msg: Message, parts: list[str], command: str) -> None:
@@ -447,10 +500,18 @@ def build_application(
         .build()
     )
     app.bot_data["finance_service"] = finance_service
-    # /budget e /report aprono un gateway nuovo a ogni report e rispondono solo a questi utenti;
-    # block=False: un report lento non trattiene in coda le spese inviate subito dopo.
+    # L'allowlist vale per tutto il bot: un solo controllo nel gruppo -1 gira prima di ogni
+    # handler e, se l'update è rifiutato, lo ferma con ApplicationHandlerStop. /budget e /report
+    # sono comunque block=False: un report lento non trattiene in coda le spese inviate subito dopo.
     app.bot_data["report_gateway_factory"] = NotionGateway
     app.bot_data["allowed_user_ids"] = settings.telegram_allowed_user_ids
+    if not settings.telegram_allowed_user_ids:
+        log.warning(
+            "TELEGRAM_ALLOWED_USER_IDS è vuota: il bot rifiuta ogni messaggio finché non "
+            "aggiungi il tuo id Telegram nel file .env e riavvii il bot."
+        )
+    # block=True esplicito: con block=False il rifiuto non fermerebbe i gruppi successivi.
+    app.add_handler(TypeHandler(Update, access_guard, block=True), group=-1)
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("annulla", cmd_annulla))
     app.add_handler(CommandHandler("budget", cmd_budget, block=False))

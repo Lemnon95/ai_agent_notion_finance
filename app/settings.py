@@ -13,8 +13,9 @@ class Settings(BaseSettings):
 
     # --- Telegram
     telegram_bot_token: SecretStr = Field(..., alias="TELEGRAM_BOT_TOKEN")
-    # Id utente Telegram (numerici, separati da virgola) che possono usare /budget e /report.
-    # Vuoto: i due comandi restano disattivati e rispondono con l'id di chi li chiede.
+    # Id utente Telegram (numerici, separati da virgola) ammessi a tutto il bot.
+    # Solo chat private e mai chat Business; vuoto: bot chiuso per tutti, risponde con l'id di
+    # chi scrive e all'avvio logga un WARNING che nomina la variabile.
     telegram_allowed_user_ids: Annotated[frozenset[int], NoDecode] = Field(
         frozenset(), alias="TELEGRAM_ALLOWED_USER_IDS"
     )
