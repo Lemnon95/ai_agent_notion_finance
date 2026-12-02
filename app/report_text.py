@@ -11,7 +11,7 @@ from __future__ import annotations
 from decimal import Context, Decimal, localcontext
 
 from .analysis.envelopes import EnvelopeFlag, EnvelopeReport
-from .analysis.report import MonthReport
+from .analysis.report import MonthReport, ReportProblem
 from .analysis.rules import RuleResult
 from .ux import fmt_amount_eur, fmt_date
 
@@ -113,16 +113,35 @@ def _header(report: MonthReport) -> list[str]:
     ]
 
 
+def problem_text(problem: ReportProblem | None) -> str:
+    """Una frase che spiega perche il report e ``UNKNOWN``, senza icona."""
+    if problem is None or problem.kind == "unreachable":
+        return "Notion non è raggiungibile: lo stato del mese è sconosciuto."
+    if problem.kind == "invalid_data":
+        return (
+            f"Dati in Notion non validi: {problem.detail}. "
+            "Lo stato del mese è sconosciuto finché non vengono corretti."
+        )
+    if problem.kind == "incomplete_data":
+        count = len(problem.rows)
+        noun = "movimento" if count == 1 else "movimenti"
+        return (
+            f"Dati incompleti: {count} {noun} con categoria o conto non riconosciuti in Notion. "
+            "Lo stato del mese è sconosciuto finché non vengono corretti."
+        )
+    return "Errore nel calcolo del report: lo stato del mese è sconosciuto."
+
+
 def _unknown_lines(report: MonthReport) -> list[str]:
-    """Notion non raggiungibile: stato sconosciuto e sole regole in stato sconosciuto."""
+    """Stato sconosciuto con il motivo, le eventuali righe da correggere e le sole regole."""
     lines = _header(report)
-    lines.extend(
-        [
-            "",
-            "Notion non è raggiungibile: lo stato del mese è sconosciuto.",
-            "Regole:",
-        ]
-    )
+    lines.extend(["", problem_text(report.problem)])
+    if report.problem is not None and report.problem.kind == "incomplete_data":
+        lines.append("Movimenti da correggere in Notion:")
+        for row in report.problem.rows:
+            date_text = "senza data" if row.date is None else fmt_date(row.date)
+            lines.append(f"{date_text} — {row.name}")
+    lines.append("Regole:")
     if report.rules:
         lines.extend(rule_line(result) for result in report.rules)
     else:

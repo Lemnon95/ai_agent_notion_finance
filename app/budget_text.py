@@ -15,7 +15,7 @@ from decimal import Context, Decimal, localcontext
 
 from .analysis.report import MonthReport
 from .analysis.rules import RuleResult
-from .report_text import STATE_ICONS, rule_line
+from .report_text import STATE_ICONS, problem_text, rule_line
 from .ux import fmt_amount_eur
 
 TELEGRAM_MAX_CHARS = 4096
@@ -223,7 +223,13 @@ def _budget_lines(report: MonthReport) -> str:
 
     lines = [header, ""]
     if report.status == "UNKNOWN":
-        lines.append(_UNKNOWN_TEXT)
+        if report.problem is None or report.problem.kind == "unreachable":
+            lines.append(_UNKNOWN_TEXT)
+        else:
+            text = "❔ " + problem_text(report.problem)
+            if report.problem.kind == "incomplete_data":
+                text += " Dettagli con /report."
+            lines.append(text)
         return "\n".join(lines)
 
     if report.rules:

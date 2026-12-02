@@ -5,6 +5,10 @@ Report mensile strutturato e serializzabile.
 Logica pura e deterministica: legge il ``Ledger`` gia costruito e non fa I/O ne chiama LLM. Il
 report e l'unico contratto verso Telegram, l'LLM e la futura Mini App: nessun testo gia formattato,
 solo dati (``to_dict`` e serializzabile con ``json.dumps``). Niente float: solo ``Decimal``.
+
+Il report non e mai ``OK`` con dati mancanti in silenzio: quando non puo dare lo stato e
+``UNKNOWN`` e porta un ``ReportProblem`` con il motivo (Notion irraggiungibile, dati non validi,
+relation non risolte o errore del motore), cosi l'utente sa cosa correggere.
 """
 from __future__ import annotations
 
@@ -43,6 +47,8 @@ _CONTEXT = Context(
 ZERO = Decimal("0.00")
 POKER_ANOMALY = "probable_unlabeled_poker"
 
+ProblemKind = Literal["unreachable", "invalid_data", "incomplete_data", "engine_error"]
+
 
 @dataclass(frozen=True)
 class AnomalyRow:
@@ -52,6 +58,21 @@ class AnomalyRow:
     date: dt.date | None
     name: str
     codes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReportProblem:
+    """
+    Perche un report e ``UNKNOWN``: mai ``OK`` con dati mancanti in silenzio.
+
+    ``detail`` e il messaggio mostrabile all'utente quando i dati Notion non sono validi (nomina
+    solo busta o categoria e property, mai importi). ``rows`` elenca i movimenti da correggere
+    quando la relation di categoria o conto non e risolta.
+    """
+
+    kind: ProblemKind
+    detail: str | None = None
+    rows: tuple[AnomalyRow, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -77,6 +98,7 @@ class MonthReport:
     undated_count: int | None
     envelope_quotas: Decimal | None = None
     envelopes: tuple[EnvelopeReport, ...] = ()
+    problem: ReportProblem | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Rappresentazione JSON-friendly: date ISO, ``Decimal`` come stringhe, tuple come liste."""
@@ -110,7 +132,26 @@ class MonthReport:
             "undated_count": self.undated_count,
             "envelope_quotas": _decimal_text(self.envelope_quotas),
             "envelopes": [envelope.to_dict() for envelope in self.envelopes],
+            "problem": _problem_dict(self.problem),
         }
+
+
+def _problem_dict(problem: ReportProblem | None) -> dict[str, Any] | None:
+    """Motivo ``UNKNOWN`` in forma serializzabile: niente codici e niente importi."""
+    if problem is None:
+        return None
+    return {
+        "kind": problem.kind,
+        "detail": problem.detail,
+        "rows": [
+            {
+                "page_id": row.page_id,
+                "date": None if row.date is None else row.date.isoformat(),
+                "name": row.name,
+            }
+            for row in problem.rows
+        ],
+    }
 
 
 def _decimal_text(value: Decimal | None) -> str | None:
@@ -188,6 +229,7 @@ def _unknown_report(
     rules: Sequence[Rule],
     tags: Mapping[str, Sequence[str]],
     exclusions: Sequence[BudgetExclusion],
+    problem: ReportProblem | None,
     undated_count: int | None,
 ) -> MonthReport:
     """Report ``UNKNOWN`` quando i dati necessari non sono disponibili: quote delle buste a zero."""
@@ -221,6 +263,39 @@ def _unknown_report(
         rules=unknown_rules,
         anomalies=(),
         undated_count=undated_count,
+        problem=problem,
+    )
+
+
+def unknown_month_report(
+    *,
+    year: int,
+    month: int,
+    today: dt.date,
+    rules: Sequence[Rule],
+    tags: Mapping[str, Sequence[str]],
+    exclusions: Sequence[BudgetExclusion],
+    problem: ReportProblem | None,
+    undated_count: int | None = None,
+) -> MonthReport:
+    """
+    Report ``UNKNOWN`` per il mese richiesto, con il motivo e tutte le regole in stato ``UNKNOWN``.
+
+    Calcola inizio, fine e etichetta del mese come ``build_month_report`` e delega a
+    ``_unknown_report``: nessun totale ne anomalia, quote delle buste a zero.
+    """
+    start = dt.date(year, month, 1)
+    end = dt.date(year, month, calendar.monthrange(year, month)[1])
+    return _unknown_report(
+        month_text=f"{year:04d}-{month:02d}",
+        start=start,
+        end=end,
+        today=today,
+        rules=rules,
+        tags=tags,
+        exclusions=exclusions,
+        problem=problem,
+        undated_count=undated_count,
     )
 
 
@@ -249,7 +324,10 @@ def build_month_report(
     trasferimenti (anomalia ``one_leg_transfer``), mentre totali, categorie, regole mensili e
     anomalie esposte usano solo le righe del mese (piu quelle senza data). Con ``rows`` a ``None``,
     ``undated_count`` a ``None`` o senza ``ytd_rows`` quando serve una regola annuale attiva il
-    report e ``UNKNOWN``: nessun valore, nessuna anomalia e ogni regola in stato ``UNKNOWN``. Le
+    report e ``UNKNOWN`` con ``problem.kind == "unreachable"``: nessun valore, nessuna anomalia e
+    ogni regola in stato ``UNKNOWN``. Se una riga usata dal calcolo (mese, anno della regola
+    annuale o periodo delle buste) ha relation non risolte il report e ``UNKNOWN`` con
+    ``problem.kind == "incomplete_data"`` e le righe da correggere, mai ``OK`` con dati parziali. Le
     regole di periodo ``year`` usano il ledger da inizio anno filtrato fino a fine mese e restano
     ``PENDING`` finche il mese non e dicembre, cosi un mese passato non dichiara definitivo un
     obiettivo annuale. Stesso input in qualunque ordine produce un report uguale.
@@ -277,14 +355,59 @@ def build_month_report(
         or (needs_year_data and ytd_rows is None)
         or (envelopes and envelope_rows is None)
     ):
-        return _unknown_report(
-            month_text=month_text,
-            start=start,
-            end=end,
+        return unknown_month_report(
+            year=year,
+            month=month,
             today=today,
             rules=rules,
             tags=tags,
             exclusions=exclusions,
+            problem=ReportProblem(kind="unreachable"),
+            undated_count=undated_count,
+        )
+
+    # Righe usate dal calcolo con relation non risolte: il report non puo dirsi OK, perche la riga
+    # potrebbe sparire dai totali o finire nella regola sbagliata. Si guardano solo le righe che
+    # contano davvero (mese, anno della regola annuale, periodo delle buste), mai i giorni di
+    # margine usati solo per abbinare i trasferimenti.
+    used_rows: list[StoredTx] = [
+        tx for tx in rows if tx.date is not None and start <= tx.date <= end
+    ]
+    if needs_year_data:
+        assert ytd_rows is not None  # garantito dal ramo UNKNOWN qui sopra
+        year_start = dt.date(year, 1, 1)
+        used_rows.extend(
+            tx for tx in ytd_rows if tx.date is not None and year_start <= tx.date <= end
+        )
+    if envelopes:
+        assert envelope_rows is not None  # garantito dal ramo UNKNOWN qui sopra
+        oldest = min(envelope.initial_date for envelope in envelopes)
+        used_rows.extend(
+            tx for tx in envelope_rows if tx.date is not None and oldest < tx.date <= end
+        )
+
+    unresolved: dict[str, AnomalyRow] = {}
+    for tx in used_rows:
+        if not any(tx.unresolved_relations.values()):
+            continue
+        unresolved[tx.page_id] = AnomalyRow(
+            page_id=tx.page_id,
+            date=tx.date,
+            name=tx.name,
+            codes=("unresolved_relations",),
+        )
+    if unresolved:
+        problem_rows = tuple(
+            sorted(unresolved.values(), key=lambda row: (row.date or dt.date.min, row.page_id))
+        )
+        return unknown_month_report(
+            year=year,
+            month=month,
+            today=today,
+            rules=rules,
+            tags=tags,
+            exclusions=exclusions,
+            problem=ReportProblem(kind="incomplete_data", rows=problem_rows),
             undated_count=undated_count,
         )
 

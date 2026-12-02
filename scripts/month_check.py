@@ -12,10 +12,12 @@ import argparse
 import datetime as dt
 import json
 import sys
+from collections.abc import Sequence
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
+from app.analysis.report import MonthReport
 from app.finance_rules import DEFAULT_RULES_PATH, load_finance_rules
 from app.month_report_service import ReportGateway, load_month_report
 from app.report_text import render_month_report
@@ -77,15 +79,29 @@ def _open_gateway() -> ReportGateway:
     return NotionGateway()
 
 
-def _print_read_error(exc: Exception) -> None:
-    """Scrive su stderr l'errore di lettura senza percorsi, valori o messaggi sensibili."""
-    if isinstance(exc, ValidationError):
+def _print_problem(report: MonthReport, errors: Sequence[Exception]) -> None:
+    """Scrive su stderr il motivo del report senza percorsi, valori o messaggi sensibili."""
+    validation_errors = [exc for exc in errors if isinstance(exc, ValidationError)]
+    if validation_errors:
         # Solo i nomi dei campi: il messaggio Pydantic potrebbe contenere valori di .env.
-        print("Configurazione .env non valida:", file=sys.stderr)
-        for error in exc.errors():
-            print(" - " + ".".join(str(part) for part in error["loc"]), file=sys.stderr)
-    else:
-        print(f"Notion non raggiungibile: {type(exc).__name__}", file=sys.stderr)
+        for exc in validation_errors:
+            print("Configurazione .env non valida:", file=sys.stderr)
+            for error in exc.errors():
+                print(" - " + ".".join(str(part) for part in error["loc"]), file=sys.stderr)
+        return
+
+    problem = report.problem
+    if problem is None:
+        return
+    if problem.kind == "invalid_data":
+        print(f"Dati in Notion non validi: {problem.detail}", file=sys.stderr)
+    elif problem.kind == "engine_error":
+        name = type(errors[-1]).__name__ if errors else "Exception"
+        print(f"Errore nel calcolo del report: {name}", file=sys.stderr)
+    elif problem.kind == "unreachable" and errors:
+        # Solo il tipo: il messaggio potrebbe contenere valori sensibili.
+        print(f"Notion non raggiungibile: {type(errors[-1]).__name__}", file=sys.stderr)
+    # incomplete_data: nessuna riga, il testo su stdout spiega quali movimenti correggere.
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,9 +124,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Configurazione delle regole non valida: {message}", file=sys.stderr)
         return 1
 
+    errors: list[Exception] = []
     report = load_month_report(
-        _open_gateway, cfg, year=year, month=month, today=today, on_error=_print_read_error
+        _open_gateway, cfg, year=year, month=month, today=today, on_error=errors.append
     )
+    _print_problem(report, errors)
 
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))

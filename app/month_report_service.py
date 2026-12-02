@@ -5,8 +5,9 @@ Lettura da Notion e costruzione del report mensile, condivisa da bot e script.
 Un'unica implementazione del flusso di ``scripts/month_check.py``: legge i budget delle categorie,
 le righe del mese con un giorno di margine ai bordi (cosi i trasferimenti a cavallo trovano la
 contropartita) e il conteggio delle righe senza data, poi chiama il motore puro
-``build_month_report``. Se una qualunque lettura fallisce il report e ``UNKNOWN`` con le sole
-regole del TOML, senza esporre il messaggio dell'eccezione.
+``build_month_report``. Mai un errore propagato: il report e ``UNKNOWN`` con il motivo. Le letture
+fallite danno ``unreachable`` (o ``invalid_data`` se Notion ha risposto con dati non validi), gli
+errori del motore danno ``engine_error``; il messaggio delle eccezioni generiche non viene esposto.
 """
 from __future__ import annotations
 
@@ -17,8 +18,9 @@ from decimal import Decimal
 from typing import Protocol
 
 from .analysis.envelopes import Envelope
+from .analysis.errors import InvalidDataError
 from .analysis.records import StoredTx
-from .analysis.report import MonthReport, build_month_report
+from .analysis.report import MonthReport, ReportProblem, build_month_report, unknown_month_report
 from .analysis.rules import Rule, category_budget_rules
 from .finance_rules import FinanceRules
 
@@ -58,8 +60,10 @@ def load_month_report(
     buste sono configurate la query parte dalla data saldo piu vecchia (compresa) cosi ogni
     saldo ha tutte le righe che lo muovono; la lettura delle buste avviene una volta sola. Qualunque
     eccezione durante le letture (o durante la costruzione delle regole dai budget) produce un
-    report ``UNKNOWN`` con le sole regole del TOML, senza propagare il messaggio; ``on_error``
-    riceve l'eccezione se fornito.
+    report ``UNKNOWN`` con le sole regole del TOML; ``InvalidDataError`` da ``invalid_data`` con il
+    suo messaggio, le altre da ``unreachable`` senza dettaglio. Anche ``build_month_report`` e
+    protetto: un errore del motore produce ``engine_error``, mai un'eccezione propagata. In ogni
+    caso ``on_error`` riceve l'eccezione, se fornito.
     """
     start = dt.date(year, month, 1)
     end = dt.date(year, month, calendar.monthrange(year, month)[1])
@@ -102,30 +106,66 @@ def load_month_report(
             )
             + cfg.rules
         )
+    except InvalidDataError as exc:
+        if on_error is not None:
+            on_error(exc)
+        return unknown_month_report(
+            year=year,
+            month=month,
+            today=today,
+            rules=cfg.rules,
+            tags=cfg.tags,
+            exclusions=cfg.budget_exclusions,
+            problem=ReportProblem(kind="invalid_data", detail=str(exc)),
+        )
     except Exception as exc:  # noqa: BLE001 - il messaggio potrebbe contenere dati
         if on_error is not None:
             on_error(exc)
-        rows = None
-        ytd_rows = None
-        envelope_rows = None
-        envelopes = []
-        undated_count = None
-        rules = cfg.rules
+        return unknown_month_report(
+            year=year,
+            month=month,
+            today=today,
+            rules=cfg.rules,
+            tags=cfg.tags,
+            exclusions=cfg.budget_exclusions,
+            problem=ReportProblem(kind="unreachable"),
+        )
 
-    return build_month_report(
+    problem: ReportProblem | None = None
+    try:
+        return build_month_report(
+            year=year,
+            month=month,
+            rows=rows,
+            ytd_rows=ytd_rows,
+            undated_count=undated_count,
+            ledger_config=cfg.ledger,
+            rules=rules,
+            tags=cfg.tags,
+            exclusions=cfg.budget_exclusions,
+            poker_hints=cfg.poker_hints,
+            review_exclude=cfg.review_exclude,
+            ignore_categories=cfg.ignore_budget_categories,
+            today=today,
+            envelopes=envelopes,
+            envelope_rows=envelope_rows,
+        )
+    except InvalidDataError as exc:  # dati non validi scoperti solo dal motore
+        if on_error is not None:
+            on_error(exc)
+        problem = ReportProblem(kind="invalid_data", detail=str(exc))
+    except Exception as exc:  # noqa: BLE001 - il motore non deve mai rompere il report
+        if on_error is not None:
+            on_error(exc)
+        problem = ReportProblem(kind="engine_error")
+
+    return unknown_month_report(
         year=year,
         month=month,
-        rows=rows,
-        ytd_rows=ytd_rows,
-        undated_count=undated_count,
-        ledger_config=cfg.ledger,
+        today=today,
         rules=rules,
         tags=cfg.tags,
         exclusions=cfg.budget_exclusions,
-        poker_hints=cfg.poker_hints,
-        review_exclude=cfg.review_exclude,
-        ignore_categories=cfg.ignore_budget_categories,
-        today=today,
-        envelopes=envelopes,
-        envelope_rows=envelope_rows,
+        problem=problem,
+        undated_count=None,
     )
