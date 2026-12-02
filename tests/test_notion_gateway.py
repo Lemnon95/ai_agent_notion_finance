@@ -481,6 +481,87 @@ def test_query_transactions_uses_the_time_zone_of_the_notion_date(
 
 
 @pytest.mark.parametrize(
+    ("date_obj", "expected"),
+    [
+        # L'offset decide anche se c'e un time_zone diverso.
+        (
+            {"start": "2026-12-31T23:30:00.000+01:00", "time_zone": "America/New_York"},
+            dt.date(2026, 12, 31),
+        ),
+        # time_zone null su un orario senza offset: l'orario e gia locale.
+        ({"start": "2026-12-31T23:30:00.000", "time_zone": None}, dt.date(2026, 12, 31)),
+        # Data senza orario: il fuso non sposta il giorno.
+        ({"start": "2027-01-01", "time_zone": "America/New_York"}, dt.date(2027, 1, 1)),
+        (
+            {"start": "2026-12-31T20:30:00.000", "time_zone": "America/New_York"},
+            dt.date(2027, 1, 1),
+        ),
+    ],
+)
+def test_query_and_read_by_id_agree_on_the_local_day(
+    monkeypatch: MonkeyPatch, date_obj: dict[str, Any], expected: dt.date
+) -> None:
+    # Review report-edge-cases (ricontrollo): stesse regole per la query e per la lettura per id.
+    page = _tx_page("tx-tz", "cena", 30, "2026-12-31")
+    page["properties"]["Date"]["date"] = date_obj
+    gateway, client = _tx_gateway(monkeypatch, [page])
+    client_pages: Any = gateway.client.pages
+    client_pages.retrieve = lambda page_id: page
+
+    found = gateway.query_transactions(dt.date(2026, 12, 1), dt.date(2027, 1, 31))
+    by_id = gateway.read_transaction("tx-tz")
+
+    assert [(r.page_id, r.date) for r in found] == [("tx-tz", expected)]
+    assert by_id is not None and by_id.date == expected
+
+
+@pytest.mark.parametrize(
+    "date_obj",
+    [
+        {"start": 20261101},
+        {"start": "2026-13-45"},
+        {"start": ""},
+        {"end": "2026-11-02"},
+        "2026-11-01",
+        {"start": "2026-11-01T10:00:00.000", "time_zone": ""},
+        {"start": "2026-11-01T10:00:00.000", "time_zone": 5},
+    ],
+    ids=["numeric", "bad-string", "empty", "no-start", "not-an-object", "tz-empty", "tz-number"],
+)
+def test_malformed_transaction_date_is_invalid_data(
+    monkeypatch: MonkeyPatch, date_obj: Any
+) -> None:
+    # None solo per le date assenti: una data malformata non deve sparire dai totali.
+    page = _tx_page("tx-bad", "spesa", 30, "2026-11-01")
+    page["properties"]["Date"]["date"] = date_obj
+    gateway, _ = _tx_gateway(monkeypatch, [page])
+
+    with pytest.raises(InvalidDataError):
+        gateway.query_transactions(
+            dt.date(2026, 11, 1), dt.date(2026, 11, 30), include_undated=True
+        )
+
+
+def test_time_zone_is_not_needed_with_an_offset_or_without_a_time(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    pages = [
+        _tx_page("tx-offset", "a", 1, "2026-11-01"),
+        _tx_page("tx-day", "b", 2, "2026-11-02"),
+    ]
+    pages[0]["properties"]["Date"]["date"] = {
+        "start": "2026-11-01T10:00:00.000+01:00",
+        "time_zone": "",
+    }
+    pages[1]["properties"]["Date"]["date"] = {"start": "2026-11-02", "time_zone": ""}
+    gateway, _ = _tx_gateway(monkeypatch, pages)
+
+    rows = gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+    assert [r.date for r in rows] == [dt.date(2026, 11, 1), dt.date(2026, 11, 2)]
+
+
+@pytest.mark.parametrize(
     ("raw", "expected"),
     [
         ("2026-11-30", dt.date(2026, 11, 30)),
@@ -1308,3 +1389,27 @@ def test_inactive_envelope_with_a_malformed_title_is_skipped(monkeypatch: Monkey
     gateway, _ = _env_gateway(monkeypatch, [page])
 
     assert gateway.read_envelopes(ENV_DB) == []
+
+
+@pytest.mark.parametrize(
+    ("date_obj", "expected"),
+    [
+        ({"start": "2026-11-30T20:30:00.000", "time_zone": "America/New_York"}, "ok"),
+        ({"start": "2026-11-30T20:30:00.000", "time_zone": ""}, "error"),
+        ({"start": "2026-11-30T20:30:00.000", "time_zone": 3}, "error"),
+    ],
+)
+def test_envelope_dates_use_the_time_zone_and_reject_a_malformed_one(
+    monkeypatch: MonkeyPatch, date_obj: dict[str, Any], expected: str
+) -> None:
+    # Review report-edge-cases (ricontrollo): stesse regole delle transazioni per le buste.
+    page = _env_page("e1", "Revisione caldaia")
+    page["properties"]["Data saldo iniziale"]["date"] = date_obj
+    gateway, _ = _env_gateway(monkeypatch, [page])
+
+    if expected == "ok":
+        (envelope,) = gateway.read_envelopes(ENV_DB)
+        assert envelope.initial_date == dt.date(2026, 12, 1)
+    else:
+        with pytest.raises(InvalidDataError, match="Revisione caldaia"):
+            gateway.read_envelopes(ENV_DB)

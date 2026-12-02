@@ -323,6 +323,39 @@ def test_jolly_covers_the_month_leg_before_a_margin_leg() -> None:
     assert october.status == "OK"
 
 
+@pytest.mark.parametrize(
+    ("income", "accounts"),
+    [
+        (("Poker",), ("Contanti",)),
+        (("Apparamento",), ("Contanti",)),
+        (("Salvadanaio",), ("Contanti",)),
+        ((), ("Salvadanaio",)),
+    ],
+    ids=["poker", "adjustment", "legacy-category", "legacy-account"],
+)
+def test_row_of_a_type_above_transfer_is_never_a_jolly(
+    income: tuple[str, ...], accounts: tuple[str, ...]
+) -> None:
+    # Ricontrollo Codex: la categoria mancante non puo cambiare un tipo che precede il
+    # trasferimento (poker, rettifica, legacy), quindi la riga non e una contropartita possibile.
+    rows = [
+        tx(
+            "m-in",
+            "50",
+            dt.date(2026, 10, 31),
+            "riga",
+            income=income,
+            accounts=accounts,
+            unresolved=UNRESOLVED_IN,
+        ),
+        out_leg("a-out", dt.date(2026, 11, 1)),
+    ]
+
+    report = month_report(rows, month=11)
+
+    assert anomaly_codes(report) == {"a-out": ("one_leg_transfer",)}
+
+
 def test_a_transfer_leg_is_never_a_jolly_for_another_leg() -> None:
     day = dt.date(2026, 3, 10)
     half_resolved = tx(
