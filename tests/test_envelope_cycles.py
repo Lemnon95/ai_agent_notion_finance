@@ -26,9 +26,11 @@ from app.analysis.records import StoredTx
 from app.analysis.report import MonthReport, build_month_report
 from app.analysis.rules import Rule
 from app.finance_rules import FinanceRules
+from app.models import NotionTx
 from app.month_report_service import load_month_report
 from app.notion_gateway import NotionGateway
 from app.report_text import render_month_report
+from app.status_line_service import load_status_text
 
 LEDGER = LedgerConfig(
     transfer_categories=frozenset({"Trasferimento"}),
@@ -755,3 +757,79 @@ def test_the_rebase_procedure_is_explained_only_when_a_rebase_is_due() -> None:
     assert "nuova riga" in hint[0]
 
     assert not [line for line in _text(_envelope_report()) if "Chiusa il" in line]
+
+
+# ---------- review Codex ----------
+
+
+def test_a_cycle_closed_on_the_day_its_successor_starts_is_listed_first() -> None:
+    empty = dataclasses.replace(
+        OLD, page_id="sc-9", initial_date=dt.date(2026, 9, 15), closed_on=dt.date(2026, 9, 15)
+    )
+    start, end = _month(2026, 9)
+
+    validate_envelopes([NEW, empty])
+    assert [e.page_id for e in cycles_in_period([NEW, empty], start, end)] == ["sc-9", "sc-2"]
+
+
+@pytest.mark.parametrize("prop", ["Chiusa il", "Scadenza"])
+@pytest.mark.parametrize("raw", ["2026-09-15", ["2026-09-15"]])
+def test_a_date_property_that_is_not_an_object_names_the_envelope(
+    monkeypatch: MonkeyPatch, prop: str, raw: Any
+) -> None:
+    page = _env_page("e1", "Spese comuni", chiusa=None)
+    page["properties"][prop] = raw
+
+    with pytest.raises(InvalidDataError, match=prop) as exc:
+        _read(monkeypatch, [page], "date")
+    assert "Spese comuni" in str(exc.value)
+    assert "2026-09-15" not in str(exc.value)
+
+
+SCALE = Envelope(
+    page_id="ps-1",
+    name="Pulizie scale",
+    kind="accantonamento",
+    initial_balance=Decimal("0"),
+    initial_date=dt.date(2026, 5, 31),
+    manual_quota=Decimal("3"),
+    keywords=("spese comuni",),
+    closed_on=dt.date(2026, 8, 31),
+)
+
+
+def test_past_ambiguous_rows_keep_their_attribution_and_anomaly_after_a_closing() -> None:
+    before, _ = _load([OLD_OPEN, dataclasses.replace(SCALE, closed_on=None)], 2026, 7)
+    after, _ = _load([OLD, NEW, SCALE], 2026, 7)
+
+    assert after == before
+    (p0,) = [a for a in after.anomalies if a.page_id == "p0"]
+    assert "ambiguous_envelope" in p0.codes
+    scale = next(e for e in after.envelopes if e.page_id == "ps-1")
+    assert scale.page_ids == ("p0",)  # prima busta per nome
+    september, _ = _load([OLD, NEW, SCALE], 2026, 9)
+    assert not [a for a in september.anomalies if "ambiguous_envelope" in a.codes]
+
+
+STATUS_URL = "https://www.notion.so/Spese-0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    ("day", "has_status"), [(dt.date(2026, 9, 15), False), (dt.date(2026, 9, 16), True)]
+)
+def test_status_line_after_a_closing_without_a_new_cycle(day: dt.date, has_status: bool) -> None:
+    saved = NotionTx(
+        description="spese comuni",
+        amount=Decimal("5"),
+        date=day,
+        account="Conto Prova",
+        outcome_categories=["Casa"],
+    )
+    gateway = FakeGateway(ROWS, [OLD])
+
+    text = load_status_text(lambda: gateway, lambda: CFG, saved, STATUS_URL)
+
+    if has_status:
+        assert text is not None and "Casa" in text
+    else:
+        assert text is None
