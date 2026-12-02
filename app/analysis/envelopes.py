@@ -473,6 +473,51 @@ def _report_for(
     )
 
 
+def current_cycles(envelopes: Iterable[Envelope], today: dt.date) -> tuple[Envelope, ...]:
+    """
+    Cicli in corso a ``today``: accantonamenti per nome (casefold) e ``page_id``, poi il bankroll.
+
+    In corso = data saldo entro oggi e ``Chiusa il`` vuota o successiva a oggi: il giorno di
+    chiusura appartiene al ciclo vecchio, quindi quel giorno il ciclo non e piu in corso (lo e
+    quello nuovo che parte con la stessa data saldo). Un ciclo che parte dopo oggi non e in corso.
+    """
+    running = [
+        envelope
+        for envelope in envelopes
+        if envelope.initial_date <= today
+        and (envelope.closed_on is None or envelope.closed_on > today)
+    ]
+    return tuple(
+        sorted(
+            running,
+            key=lambda envelope: (
+                envelope.kind == "bankroll",
+                envelope.name.casefold(),
+                envelope.page_id,
+            ),
+        )
+    )
+
+
+def envelope_report(
+    envelope: Envelope,
+    envelopes: Sequence[Envelope],
+    ledger: Ledger,
+    *,
+    start: dt.date,
+    end: dt.date,
+) -> EnvelopeReport:
+    """
+    ``EnvelopeReport`` di un solo ciclo, con lo stesso calcolo di ``envelope_reports``.
+
+    Con ``end`` = oggi e ``start`` = primo del mese corrente da il saldo a oggi: saldo iniziale,
+    quote maturate fino al mese corrente incluso (la quota del mese conta dal primo giorno, come nel
+    report) e movimenti collegati con data fino a ``end``. ``envelopes`` sono tutti i cicli (servono
+    per attribuire le righe ambigue); ``ledger`` va costruito con ``sinking_matcher(envelopes)``.
+    """
+    return _report_for(envelope, envelopes, ledger, start, end)
+
+
 def envelope_reports(
     envelopes: Sequence[Envelope], ledger: Ledger, *, start: dt.date, end: dt.date
 ) -> tuple[EnvelopeReport, ...]:
