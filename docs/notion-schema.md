@@ -101,8 +101,8 @@ reale sta solo nel file locale). Modello e regole di calcolo in
 
 | Property | Tipo | Obbligatoria | Note |
 |---|---|---|---|
-| `Name` | `title` | si (righe attive) | nome unico fra le buste attive (senza distinguere maiuscole) |
-| `Tipo` | `select`: `accantonamento` / `bankroll` | si | al massimo un `bankroll` attivo |
+| `Name` | `title` | si (righe attive) | piu righe con lo stesso nome (senza distinguere maiuscole) solo come cicli senza sovrapposizioni |
+| `Tipo` | `select`: `accantonamento` / `bankroll` | si | al massimo un ciclo `bankroll` in corso, cicli bankroll senza sovrapposizioni |
 | `Saldo iniziale` | `number` € | si | saldo a fine giornata del ribasamento |
 | `Data saldo iniziale` | `date` | si | data del ribasamento; contano solo le righe con data successiva |
 | `Importo previsto` | `number` € | con `Scadenza` | spesa attesa alla scadenza |
@@ -111,12 +111,28 @@ reale sta solo nel file locale). Modello e regole di calcolo in
 | `Quota manuale` | `number` € | per un `accantonamento` senza `Scadenza` | vietata se c'e la scadenza e sul bankroll |
 | `Quota mensile` | `formula` | — | solo visualizzazione: il motore non la legge, ricalcola la quota |
 | `Parole chiave` | `rich_text` | no | separate da virgola, abbinate al `Name` delle transazioni a parola intera; vietate sul bankroll |
-| `Attivo` | `checkbox` | si | le righe non attive vengono ignorate senza altri controlli |
+| `Attivo` | `checkbox` | si | le righe non attive vengono ignorate senza altri controlli (per righe create per errore) |
+| `Chiusa il` | `date` | no (property facoltativa) | fine del ciclo: vuota = ciclo in corso. Se la property non esiste ogni riga e un ciclo in corso; se esiste deve essere `date` |
+
+Ogni riga attiva e un **ciclo** della busta (dal 2026-12-02, regole in
+[`financeguardian-design.md`](financeguardian-design.md#cicli-delle-buste-2026-12-02)): conta le
+transazioni con data dopo `Data saldo iniziale` e, se chiusa, fino a `Chiusa il` inclusa; matura le
+quote fino al mese di chiusura incluso.
+
+**Ribasare una busta** (es. dopo il pagamento a scadenza, quando il report la segna "da ribasare"):
+1. sulla riga attuale scrivere in `Chiusa il` la data del ribasamento (a fine giornata, dopo aver
+   registrato i pagamenti del giorno);
+2. creare una riga nuova con lo stesso `Name`, `Data saldo iniziale` = la stessa data,
+   `Saldo iniziale` = saldo della busta quel giorno (dal report), nuova `Scadenza` e `Importo
+   previsto` (o `Quota manuale`), stesse `Parole chiave`, `Attivo` spuntato.
+
+Per chiudere una busta che non serve piu basta il passo 1. Non usare `Attivo` per chiudere: una riga
+non attiva sparisce anche dai mesi passati.
 
 Una riga attiva incoerente (property mancante, tipo sconosciuto, numero non valido, scadenza senza
-importo previsto, quota manuale insieme alla scadenza, nomi duplicati, due bankroll) rende il report
-`UNKNOWN`. L'errore interno nomina la busta, ma bot e `month_check` mostrano solo "Notion non
-raggiungibile" (il dettaglio non arriva all'utente: punto aperto nel checkpoint).
+importo previsto, quota manuale insieme alla scadenza, `Chiusa il` prima della data saldo, due cicli
+in corso o sovrapposti con lo stesso nome, lo stesso nome con `Tipo` diversi, due bankroll in corso
+o sovrapposti) rende il report `UNKNOWN` con "Dati in Notion non validi" e il nome della busta.
 
 ## Trasferimenti
 

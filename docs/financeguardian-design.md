@@ -392,7 +392,8 @@ Una **busta** e una parte virtuale del saldo. Nuovo DB Notion `Accantonamenti`:
 | `Quota manuale` | number €, opzionale | solo per buste senza scadenza (condominio) |
 | `Quota mensile` | formula | solo visualizzazione, vedi sotto |
 | `Parole chiave` | text | abbinate al `Name` delle transazioni, a parole intere |
-| `Attivo` | checkbox | |
+| `Attivo` | checkbox | falso = riga ignorata (creata per errore) |
+| `Chiusa il` | date, opzionale | fine del ciclo; vuota = ciclo in corso (dal 2026-12-02) |
 
 **Quote:** non si registrano come transazioni. Il motore matura una quota per ogni mese
 successivo al mese di `Data saldo iniziale`, fino al mese di `Scadenza` incluso, poi si ferma e
@@ -420,10 +421,11 @@ iniziale`. Il saldo iniziale e il saldo a fine giornata del ribasamento: i movim
 si considerano gia inclusi, anche se sono piu di uno. Per questo si ribasa a fine giornata, dopo
 aver registrato i pagamenti del giorno.
 
-**Ribasamento:** unica operazione di ciclo di vita. Saldo iniziale := saldo calcolato oggi, Data
-:= oggi, eventuale nuova Scadenza/Importo. Serve dopo il pagamento a scadenza, per cambiare quota,
-correggere un errore, spostare soldi tra buste o ricaricare il bankroll. Lo storico sta nella
-cronologia delle pagine Notion; nessun DB di movimenti tra buste.
+**Ribasamento:** unica operazione di ciclo di vita. Dal 2026-12-02 si chiude la riga del ciclo in
+corso (`Chiusa il` := oggi) e se ne crea una nuova con lo stesso nome: Saldo iniziale := saldo
+calcolato oggi, Data := oggi, eventuale nuova Scadenza/Importo (vedi "Cicli Delle Buste"). Serve
+dopo il pagamento a scadenza, per cambiare quota, correggere un errore, spostare soldi tra buste o
+ricaricare il bankroll. Lo storico sta nelle righe chiuse; nessun DB di movimenti tra buste.
 
 **Bankroll poker:** busta di `Tipo = bankroll`, senza quota ne scadenza. Saldo = Saldo iniziale +
 righe con `Income = Poker` − righe con `Outcome = Poker`, con data strettamente successiva al
@@ -453,6 +455,8 @@ tracciato in Notion: il bankroll misura la parte sui conti.
   Errori (property mancante o di tipo diverso, `Tipo` sconosciuto, scadenza senza importo previsto,
   quota manuale insieme alla scadenza, nessuna delle due, parole chiave sul bankroll, nomi duplicati,
   piu di un bankroll, importi con piu di 10 decimali) → report `UNKNOWN` e nessuna riga di stato.
+  Dal 2026-12-02 nomi ripetuti e piu bankroll sono ammessi come cicli senza sovrapposizioni (vedi
+  "Cicli Delle Buste").
   `Periodicita (mesi)` e solo informativa (serve al ribasamento manuale).
 - **Quote**: la quota del mese conta per intero dal primo giorno del mese. Con scadenza nello
   stesso mese della data saldo o prima (mesi <= 0) la quota e 0. Dopo il mese di scadenza nessuna
@@ -471,10 +475,58 @@ tracciato in Notion: il bankroll misura la parte sui conti.
   unica del servizio parte dalla data saldo piu vecchia se e prima di gennaio.
 - **Riga di stato**: con buste configurate le legge dopo aver aperto Notion; un pagamento di una
   busta non produce riga di stato e le righe `sinking` non contano nelle regole, come nel report.
-- **Limite noto (review del passo 9)**: un ribasamento sposta in avanti la data saldo, quindi i
-  pagamenti del ciclo chiuso tornano spese e le sue quote spariscono dai mesi passati e dal
-  progressivo annuale. Lo storico dei cicli sta solo nella cronologia Notion; i report dei mesi
-  passati vanno letti con questa avvertenza.
+- **Limite noto (review del passo 9)**, **risolto il 2026-12-02**: un ribasamento fatto modificando
+  la riga spostava in avanti la data saldo, quindi i pagamenti del ciclo chiuso tornavano spese e le
+  sue quote sparivano dai mesi passati e dal progressivo annuale. Ora si ribasa con una riga nuova
+  (sezione seguente); modificare la riga esistente resta possibile ma riscrive la storia.
+
+### Cicli Delle Buste (2026-12-02)
+
+Blocco `envelope-cycles`, decisione dell'utente: **ribasare = creare una riga nuova per il nuovo
+ciclo; la vecchia resta, chiusa con una data**. Ogni riga attiva del DB `Accantonamenti` e un
+**ciclo** di una busta; il motore usa per ogni transazione e per ogni mese il ciclo valido in quel
+periodo, cosi i report passati non cambiano.
+
+- **Property** `Chiusa il` (date, opzionale). Vuota = ciclo in corso; valorizzata = ciclo chiuso.
+  Se la property non esiste nel DB tutto funziona come prima (ogni riga e un ciclo in corso); se
+  esiste deve essere di tipo `date` (altrimenti "Dati in Notion non validi", anche col DB vuoto).
+  Una data con orario si converte nel giorno locale, come le altre date.
+- **Righe** di un ciclo: data > `Data saldo iniziale` e, se chiuso, <= `Chiusa il`. Il giorno di
+  chiusura appartiene al ciclo vecchio; il nuovo ciclo parte di norma con `Data saldo iniziale` =
+  `Chiusa il` del vecchio e prende le righe dal giorno dopo. Dopo la chiusura senza un ciclo nuovo
+  le righe con le parole chiave tornano spese normali.
+- **Quote**: un ciclo matura la quota nei mesi dopo il mese della data saldo fino al mese di
+  scadenza (come prima) **e fino al mese di chiusura incluso**. Il ciclo nuovo che parte nel mese
+  di chiusura matura dal mese dopo. Quindi il mese di chiusura ha la quota del ciclo vecchio (una
+  volta sola) e i pagamenti del mese si dividono per data, mai contati due volte ne persi. Esempio
+  inventato: ciclo vecchio dal 31/05 chiuso il 15/09, nuovo dal 15/09: quote giugno-settembre dal
+  vecchio, da ottobre dal nuovo; un pagamento del 15/09 va al vecchio, uno del 16/09 al nuovo. La
+  quota di un ciclo non cambia quando lo si chiude.
+- **Chiusa a meta mese**: nel report di quel mese compaiono **entrambi** i cicli, prima il vecchio
+  (icona 🔒, "chiusa il GG/MM/AAAA", stato "ciclo chiuso", saldo alla chiusura) poi il nuovo. Un
+  ciclo chiuso non e mai "da ribasare"; puo essere "scoperta" se e stato chiuso in negativo. Nei
+  mesi precedenti alla chiusura il ciclo compare come allora (in corso, anche "da ribasare");
+  dopo il mese di chiusura non compare piu.
+- **Cicli validi**: piu righe con lo stesso `Name` (senza maiuscole) sono ammesse se i periodi non
+  si sovrappongono: in ordine di data saldo, ogni ciclo tranne l'ultimo deve essere chiuso e la sua
+  `Chiusa il` non dopo la data saldo del successivo (un buco fra i cicli e ammesso: nel buco nessuna
+  quota e nessun collegamento). Due cicli in corso con lo stesso nome, cicli sovrapposti, lo stesso
+  nome con `Tipo` diversi o `Chiusa il` prima della data saldo → "Dati in Notion non validi" con il
+  nome della busta. Il bankroll segue la stessa regola su **tutti** i cicli `bankroll`, anche con
+  nomi diversi: al massimo uno in corso, periodi senza sovrapposizioni.
+- **`Attivo`** falso esclude la riga del tutto (righe create per errore). Per chiudere una busta che
+  non serve piu si usa `Chiusa il`, non `Attivo`: cosi la storia resta.
+- **Letture invariate**: le buste si leggono una volta; la query parte dalla data saldo piu vecchia
+  dei soli cicli mostrati nel mese (cicli con data saldo entro la fine del mese e non chiusi prima
+  del suo inizio), quindi un ciclo chiuso anni prima non allarga la lettura. Le sue quote e i suoi
+  collegamenti valgono comunque per le righe gia lette (anno della regola annuale). Il controllo
+  `incomplete_data` guarda le righe dalla data saldo piu vecchia dei cicli mostrati.
+- **JSON** di `month_check`: nessuna chiave nuova; un ciclo chiuso nel mese ha il flag `closed` (la
+  data di chiusura compare nel testo). Senza cicli chiusi il JSON e identico a prima.
+- **Testo**: quando una busta e "da ribasare", sotto l'elenco delle buste compare una riga che
+  spiega la procedura (data in `Chiusa il` sulla riga attuale, nuova riga con stesso nome, `Data
+  saldo iniziale` e `Saldo iniziale` del ribasamento). `/budget` e la riga di stato usano lo stesso
+  motore (risparmio libero al netto delle quote; collegamento per data).
 
 ### Rinviato
 
