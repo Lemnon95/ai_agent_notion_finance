@@ -22,7 +22,8 @@ i rischi residui accettati elencati sotto.
 
 ## In Attesa Dall'Utente
 
-- **Riavvio del bot** con il codice attuale, se non gia fatto: senza riavvio mancano
+- **Push di `main` e riavvio del bot**: senza riavvio mancano la correzione della macro del cibo
+  fuori casa (commit `9ccc377`) e, se non gia riavviato dopo i blocchi del 2026-12-02,
   `/accantonamenti` e l'allowlist su tutti i messaggi. `TELEGRAM_ALLOWED_USER_IDS` e gia nel `.env`
   (2026-12-02).
 - Da dicembre non registrare piu gli accantonamenti mensili (condominio, bollo, tagliando,
@@ -81,7 +82,11 @@ i rischi residui accettati elencati sotto.
    a ogni update; lista vuota = bot chiuso; nuovi handler in gruppi `>= 0`.
 8. **Configurazione personale fuori da git**: `config/finance_rules.toml` ignorato, committato solo
    `config/finance_rules.example.toml` con valori inventati.
-9. **`StoredTx` sta in `app/analysis/records.py`** (re-export in `app/models.py`): il gateway
+9. **Cibo fuori casa** (2026-12-02): `Eating Out and Takeway` con macro `Wants`, salvo la mensa
+   (`Needs`). Regola nel prompt e correzione deterministica dopo l'LLM
+   (`fix_eating_out_macro` in `app/normalizer.py`). Le righe passate incoerenti restano come sono
+   (scelta dell'utente).
+10. **`StoredTx` sta in `app/analysis/records.py`** (re-export in `app/models.py`): il gateway
    importa da `analysis`, mai il contrario.
 
 ## Cosa C'e (Phase 1 E Blocchi Del 2026-12-02)
