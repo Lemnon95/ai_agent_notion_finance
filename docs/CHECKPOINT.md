@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-02 (blocco `report-integrity` su branch, da verificare e mergiare)
+**Ultimo aggiornamento:** 2026-12-02 (blocco `transfer-atomic` su branch, da verificare e mergiare)
 
 ## Dove Siamo
 
@@ -13,8 +13,9 @@ Progetto attivo: **FinanceGuardian**, motore deterministico di budget e regole d
 esistente. **Phase 1 completa al 2026-12-01: passi 1–9 in `main`** (pushati dall'utente),
 `make check` verde (648 test). Punti aperti in ordine di priorita nella sezione "Punti Aperti";
 la Phase 2 dipende dalla decisione sull'hosting. Dopo la Phase 1: blocco `allowlist-all` (punto
-aperto 1) in `main` locale (non ancora pushato al 2026-12-02); blocco `report-integrity` (punto
-aperto 2) sul branch `feat/report-integrity`, `make check` verde (777 test), non ancora in `main`.
+aperto 1) e blocco `report-integrity` (punto aperto 2) in `main` locale (non ancora pushati al
+2026-12-02); blocco `transfer-atomic` (punti aperti 1 e 3) sul branch `feat/transfer-atomic`, `make
+check` verde (851 test), non ancora in `main`.
 
 Fatto il 2026-11-30:
 
@@ -295,20 +296,69 @@ Chiude il punto aperto 2 e la prima voce del 7.
   righe senza data non mostrato quando il report e `UNKNOWN`.
 - **Per l'utente**: dopo il merge **riavviare il bot**.
 
+## Dopo Phase 1 – Blocco transfer-atomic
+
+Fatto il 2026-12-02 sul branch `feat/transfer-atomic` (merge dall'orchestratore principale).
+Chiude i punti aperti 1 (messaggi modificati) e 3 (trasferimenti a due righe).
+
+- **Trasferimenti** (`FinanceService.process_text`): se una scrittura dopo la prima fallisce, il
+  servizio archivia (cestino Notion) solo le pagine create da quel piano, in ordine inverso,
+  tentandole tutte. Riuscito → "Non sono riuscito a salvare il trasferimento: non ho salvato niente,
+  riprova." e nessun ricordo del tentativo. Archiviazione fallita → messaggio con i link delle
+  pagine rimaste da cancellare a mano (o con `/annulla` subito dopo).
+- **Idempotenza dopo un fallimento** (scelta semplice, in memoria): il piano incompleto resta
+  nell'`IdempotencyStore` **senza scadenza** e in un indice per chat + testo normalizzato (cosi la
+  stessa frase resta bloccata anche dopo mezzanotte, quando la data del piano cambia). Un nuovo
+  tentativo non scrive niente e dice che il trasferimento e incompleto, con i link. Si sblocca con
+  `/annulla` (archivia le pagine rimaste) oppure cestinando a mano tutte le pagine rimaste: al
+  tentativo successivo il bot le rilegge (`NotionGateway.is_page_trashed`, solo `archived`/`in_trash`
+  booleani veri) e, se sono tutte nel cestino, salva il trasferimento per intero. Un tentativo
+  respinto non sposta il bersaglio di `/annulla`. Tutto si perde al riavvio del bot.
+- **Esito incerto** (`UncertainWriteError` in `NotionGateway.save_transaction`): timeout, 5xx, errori
+  di protocollo o risposta senza riferimento valido alla pagina. I 4xx e `httpx.ConnectError`
+  restano esiti certi (nessuna pagina). Se e incerta una scrittura dopo la prima, il rollback avviene
+  e il messaggio nomina la riga da controllare in Notion (anche nei tentativi successivi); se e
+  incerta la prima (anche per una spesa singola) il bot dice di controllare Notion prima di
+  riscrivere, non piu "Riprova riformulando". Dopo un esito incerto il nuovo tentativo **non** e
+  bloccato: senza un id scritto nella pagina non si puo riconciliare (l'utente e avvisato).
+- **Messaggi modificati**: `handle_edited_message`, primo handler del gruppo 0, ferma il gruppo con
+  `ApplicationHandlerStop`: nessun salvataggio, LLM, Notion o riga di stato. Testo → risposta citata
+  "Ho visto la modifica, ma non cambio le spese già salvate. Per correggere usa /annulla e riscrivi
+  la spesa." solo se il messaggio e l'ultima registrazione annullabile della chat
+  (`bot_data["last_saved_message_ids"]`); altrimenti un testo che chiede di cancellare a mano in
+  Notion (cosi `/annulla` non annulla la spesa sbagliata). Comandi e media modificati: silenzio.
+  `access_guard` invariato.
+- Test: `tests/test_transfer_atomic.py` (servizio, gateway, testi) e sezioni finali di
+  `tests/test_access_guard.py` (update veri passati all'`Application`).
+- Worker DeepSeek: 2 run (implementazione: 42 passi, circa 0,022 $; correzioni della review: 51
+  passi, circa 0,030 $), nessun test toccato. Review Codex: 3 P1, 3 P2, 1 P3; accettati i P1 su
+  mezzanotte e su `/annulla` suggerito per un messaggio vecchio, in parte quello sul timeout (avviso,
+  niente blocco), i P2 sul bersaglio di `/annulla` e sul cestino a mano; non corretti il P2 sulla
+  cancellazione del task e il P3 su caption e media (mai registrati). Ricontrollo: 3 P1, 2 P2;
+  chiusi dall'orchestratore senza terzo ricontrollo (test prima) risposte di creazione malformate,
+  booleani del cestino, prima scrittura incerta, riga incerta ricordata nei nuovi tentativi.
+- Punti aperti (rischi residui accettati): arresto del bot durante una scrittura (task cancellato)
+  puo lasciare una pagina senza rollback; nessun blocco dopo un esito incerto; la conferma di
+  `/annulla` su un piano incompleto non ricorda la riga incerta; dopo lo sblocco per cestino a mano,
+  se il nuovo salvataggio fallisce, la modifica del messaggio originale puo ancora suggerire
+  `/annulla` (che risponde che non c'e nulla); `/annulla` di pagine gia cestinate a mano non
+  verificato su Notion reale (se fallisce, resta lo sblocco per cestino); un ripristino manuale fra
+  il controllo del cestino e il nuovo salvataggio non e visto.
+- **Per l'utente**: dopo il merge **riavviare il bot**.
+
 ## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
 
 Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra. Verificati sul codice dalla
 review Codex della documentazione del 2026-12-01.
 
 1. ~~Registrazione spese e `/annulla` aperti a chiunque scriva al bot~~: **chiuso** dal blocco
-   `allowlist-all` (sezione sopra). Resta, preesistente e fuori da quel blocco: un **messaggio
-   modificato** dal proprietario viene rielaborato come nuova spesa (il filtro di testo accetta
-   anche `edited_message`); da decidere se ignorare le modifiche o avvisare.
+   `allowlist-all` (sezione sopra). ~~Messaggio modificato rielaborato come nuova spesa~~:
+   **chiuso** dal blocco `transfer-atomic`.
 2. ~~Report `OK` con dati incompleti~~: **chiuso** dal blocco `report-integrity` (sezione
    sopra).
-3. **Trasferimenti a due righe non atomici**: le due pagine si creano in sequenza e l'idempotenza
-   si aggiorna solo a piano completato; se la seconda scrittura fallisce la prima resta in Notion e
-   un nuovo tentativo puo duplicarla.
+3. ~~Trasferimenti a due righe non atomici~~: **chiuso** dal blocco `transfer-atomic` (sezione
+   sopra), con i rischi residui elencati li (arresto del bot durante una scrittura, esito incerto
+   senza blocco, stato solo in memoria).
 4. **Riga di stato lenta** (circa 11 s dopo la conferma: gateway nuovo e risoluzione delle
    relation). Possibile cache per sessione di budget e titoli delle relation.
 5. **Riga di stato con due spese ravvicinate**: se Notion non mostra ancora nessuna delle due, la
@@ -336,8 +386,7 @@ review Codex della documentazione del 2026-12-01.
 
 ## Prossimi Passi Possibili
 
-- Merge di `feat/report-integrity` dopo la verifica dell'orchestratore principale.
-- Decidere cosa fare dei messaggi modificati (punto aperto 1).
+- Merge di `feat/transfer-atomic` dopo la verifica dell'orchestratore principale.
 - Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
   `Subscriptions` e notifiche programmate con deduplica.
 - Domande aperte del design (rimborsi, storage per Phase 2–3, schema del DB `Subscriptions`).

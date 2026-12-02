@@ -192,7 +192,8 @@ Servizio applicativo:
 - usa l'LLM quando le regole non coprono il testo o quando il mode scarta il risultato;
 - costruisce uno o piu `NotionTx`;
 - applica idempotenza in-memory a TTL;
-- salva su Notion;
+- salva su Notion; un trasferimento a piu righe fallito a meta viene annullato (pagine archiviate)
+  o, se l'archiviazione fallisce, bloccato finche non viene sistemato (vedi `docs/CHECKPOINT.md`);
 - emette log strutturati con `log_event()`.
 
 ### `app/rule_parser.py`

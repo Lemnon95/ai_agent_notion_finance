@@ -76,13 +76,19 @@ Stack principale:
    usa LLM e JSON schema.
 8. Il JSON LLM passa da normalizzazioni difensive in `app/normalizer.py`.
 9. `ExtractedTx` valida account, importo, valuta, data e XOR outcome/income.
-10. Il servizio applica idempotenza TTL e salva una o piu `NotionTx`.
+10. Il servizio applica idempotenza TTL e salva una o piu `NotionTx`. Un piano a piu righe
+    (trasferimento) e atomico per quanto possibile: se una scrittura dopo la prima fallisce, le pagine
+    gia create si archiviano in ordine inverso; se l'archiviazione fallisce il piano resta bloccato
+    (stessa frase o stesso piano) finche le pagine non sono nel cestino o si usa `/annulla`.
+    Dettagli in `docs/CHECKPOINT.md`, sezione "Blocco transfer-atomic".
 11. `TxnView` o il messaggio transfer restituiscono conferma Markdown a Telegram; se l'account
     viene da `DEFAULT_ACCOUNT` (`NotionTx.account_is_default`) la conferma lo segnala.
 
 Comandi Telegram: `/start`, `/annulla`, `/budget`, `/report [AAAA-MM]`. `/annulla` archivia
 (cestino Notion) l'ultima registrazione della chat tramite `FinanceService.undo_last()` e rimuove la
 sua chiave di idempotenza; la memoria dell'ultima registrazione e solo in RAM e si perde al riavvio.
+Un messaggio modificato (`edited_message`) non salva mai niente: `handle_edited_message`, primo
+handler del gruppo 0, risponde con una nota citata (testo) o tace (comandi, media).
 `/budget` (stato compatto del mese corrente) e `/report` (report completo) sono in sola lettura:
 rispondono solo in chat privata agli id in `TELEGRAM_ALLOWED_USER_IDS`, leggono il TOML delle
 regole a ogni comando (opzionale: senza, rispondono che manca) e aprono un `NotionGateway` nuovo in
