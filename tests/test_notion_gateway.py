@@ -1141,3 +1141,65 @@ def test_read_envelopes_rejects_malformed_values_of_the_right_type(
 
     with pytest.raises(InvalidDataError, match=label):
         gateway.read_envelopes(ENV_DB)
+
+
+# ---------- review report-integrity: schema delle transazioni e messaggi delle buste ----------
+
+
+@pytest.mark.parametrize(
+    ("prop", "override"),
+    [
+        ("Income", None),
+        ("Outcome", {"type": "rich_text"}),
+        ("Account", None),
+        ("Amount", {"type": "formula"}),
+        ("Date", None),
+        ("Name", {"type": "rich_text"}),
+    ],
+)
+def test_query_transactions_requires_the_transaction_schema(
+    monkeypatch: MonkeyPatch, prop: str, override: dict[str, Any] | None
+) -> None:
+    # Una colonna rinominata farebbe leggere la relation come vuota: entrate sparite in silenzio.
+    schema = _schema()
+    if override is None:
+        del schema[prop]
+    else:
+        schema[prop] = override
+    gateway, client = _gateway(monkeypatch, props=schema)
+    client.databases = FakeTxDatabases(schema, client.databases.pages, [])
+
+    with pytest.raises(InvalidDataError, match=prop):
+        gateway.query_transactions(dt.date(2026, 11, 1), dt.date(2026, 11, 30))
+
+
+def test_read_category_budgets_requires_the_name_title(monkeypatch: MonkeyPatch) -> None:
+    gateway, client = _gateway(
+        monkeypatch,
+        pages={"db-acc": [], "db-out": [_budget_page("o1", "Casa", 50)], "db-inc": []},
+    )
+    client.databases.schemas["db-out"] = {
+        "Nome": {"type": "title"},
+        "Budget": {"type": "number"},
+    }
+
+    with pytest.raises(InvalidDataError, match="Name"):
+        gateway.read_category_budgets()
+
+
+def test_unknown_envelope_type_is_not_echoed(monkeypatch: MonkeyPatch) -> None:
+    gateway, _ = _env_gateway(monkeypatch, [_env_page("e1", "Busta Strana", tipo="123,45")])
+
+    with pytest.raises(InvalidDataError, match="Tipo") as info:
+        gateway.read_envelopes(ENV_DB)
+    assert "Busta Strana" in str(info.value)
+    assert "123" not in str(info.value)
+
+
+def test_active_checkbox_error_names_the_envelope(monkeypatch: MonkeyPatch) -> None:
+    page = _env_page("e1", "Revisione caldaia", attivo=None)
+    gateway, _ = _env_gateway(monkeypatch, [page])
+
+    with pytest.raises(InvalidDataError, match="Attivo") as info:
+        gateway.read_envelopes(ENV_DB)
+    assert "Revisione caldaia" in str(info.value)

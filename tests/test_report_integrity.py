@@ -607,3 +607,84 @@ def test_status_line_is_silent_when_a_month_row_is_unresolved() -> None:
     assert complete is not None and "Casa" in complete
     assert incomplete is None
     assert [type(e) for e in errors] == [InvalidDataError]
+
+
+# ---------- review Codex ----------
+
+
+def test_disabled_annual_rule_has_no_partial_value_with_incomplete_year() -> None:
+    earlier = tx("y9", "40", dt.date(2026, 2, 3), "febbraio", unresolved=UNRESOLVED_OUT)
+    month_rules = category_budget_rules(BUDGETS, ignore=frozenset(), legacy=frozenset()) + (
+        MONTH_RULES
+    )
+    disabled_year = dataclasses.replace(YEAR_RULE, enabled=False)
+
+    report = _report([*ROWS, earlier], rules=(*month_rules, disabled_year))
+
+    assert report.status == "OK"
+    year = {r.rule_id: r for r in report.rules}["savings:year"]
+    assert year.state == "DISABLED"
+    assert year.value is None
+
+
+def test_disabled_annual_rule_keeps_its_value_with_complete_year() -> None:
+    disabled_year = dataclasses.replace(YEAR_RULE, enabled=False)
+
+    report = _report(ROWS, rules=(*MONTH_RULES, disabled_year))
+
+    year = {r.rule_id: r for r in report.rules}["savings:year"]
+    assert year.state == "DISABLED"
+    assert year.value is not None
+
+
+@pytest.mark.parametrize(
+    ("count", "line"),
+    [
+        (1, "⚠️ 1 riga senza data: dettagli con /report"),
+        (3, "⚠️ 3 righe senza data: dettagli con /report"),
+    ],
+)
+def test_budget_text_mentions_undated_rows(count: int, line: str) -> None:
+    report = dataclasses.replace(_report(ROWS), undated_count=count)
+
+    assert line in render_budget_status(report).splitlines()
+
+
+def test_budget_text_without_undated_rows_has_no_undated_line() -> None:
+    assert "senza data" not in render_budget_status(_report(ROWS))
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        StoredTx(
+            page_id="m5",
+            name="importo dimenticato",
+            amount=None,
+            date=dt.date(2026, 3, 8),
+            accounts=("Conto Prova",),
+            outcome_categories=("Casa",),
+        ),
+        tx("m5", "15", dt.date(2026, 3, 8), "uscita ed entrata", ("Casa",), ("Stipendio",)),
+        tx("m5", "15", dt.date(2026, 3, 8), "senza categoria"),
+    ],
+    ids=["missing-amount", "xor", "no-category"],
+)
+def test_status_line_is_silent_when_a_month_row_is_invalid(broken: StoredTx) -> None:
+    cfg = dataclasses.replace(CFG, rules=())
+    saved = NotionTx(
+        description="affitto extra",
+        amount=Decimal("10"),
+        date=dt.date(2026, 3, 10),
+        account="Conto Prova",
+        outcome_categories=["Casa"],
+    )
+    url = "https://www.notion.so/affitto-0123456789abcdef0123456789abcdef"
+    errors: list[Exception] = []
+
+    text = load_status_text(
+        lambda: FakeGateway([*ROWS, broken]), lambda: cfg, saved, url, on_error=errors.append
+    )
+
+    assert text is None
+    assert [type(e) for e in errors] == [InvalidDataError]
