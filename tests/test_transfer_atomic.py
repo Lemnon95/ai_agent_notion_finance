@@ -643,3 +643,61 @@ def test_is_page_trashed_propagates_read_errors(monkeypatch: MonkeyPatch) -> Non
 
     with pytest.raises(APIResponseError):
         gateway.is_page_trashed(f"https://www.notion.so/Prova-{PAGE_ID}")
+
+
+# --- ricontrollo: esiti incerti residui ----------------------------------------------------
+
+
+@pytest.mark.parametrize("response", [None, [], "pagina", {"url": "", "id": ""}, {"id": 7}])
+def test_malformed_create_response_is_uncertain(monkeypatch: MonkeyPatch, response: Any) -> None:
+    gateway = _gateway_with(monkeypatch, {})
+    cast(Any, gateway.client).pages.outcome = response
+
+    with pytest.raises(UncertainWriteError):
+        gateway.save_transaction(_tx("Hype", outcome=True))
+
+
+def test_empty_url_falls_back_to_the_page_id(monkeypatch: MonkeyPatch) -> None:
+    gateway = _gateway_with(monkeypatch, {"url": "", "id": PAGE_ID})
+
+    assert gateway.save_transaction(_tx("Hype", outcome=True)) == (
+        f"https://www.notion.so/{PAGE_ID}"
+    )
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, None])
+def test_is_page_trashed_wants_real_booleans(monkeypatch: MonkeyPatch, value: Any) -> None:
+    gateway = _gateway_with(monkeypatch, {"id": PAGE_ID, "archived": value, "in_trash": value})
+
+    assert gateway.is_page_trashed(f"https://www.notion.so/Prova-{PAGE_ID}") is False
+
+
+def test_uncertain_first_write_tells_to_check_notion() -> None:
+    message = _user_error_message(UncertainWriteError("timeout"))
+
+    assert "Notion" in message
+    assert "Riprova riformulando" not in message
+
+
+def test_uncertain_first_write_of_a_transfer_keeps_its_error(service_for: Any) -> None:
+    gateway = FlakyGateway(uncertain_save_at={1})
+    service = service_for(gateway)
+
+    with pytest.raises(UncertainWriteError):
+        _run(service, TRANSFER)
+
+    assert gateway.archive_calls == []
+
+
+def test_retry_of_incomplete_transfer_keeps_the_uncertain_row(service_for: Any) -> None:
+    gateway = FlakyGateway(uncertain_save_at={2}, fail_archive={_url(1)})
+    service = service_for(gateway)
+    with pytest.raises(TransferIncompleteError):
+        _run(service, TRANSFER)
+
+    with pytest.raises(TransferIncompleteError) as info:
+        _run(service, TRANSFER)
+
+    assert info.value.repeated
+    assert info.value.uncertain is not None
+    assert info.value.uncertain.account == "Contanti"
