@@ -627,14 +627,17 @@ Blocco `report-edge-cases` (punto aperto 6 del checkpoint, salvo il ribasamento 
   importo, data ±1 giorno, almeno una categoria di trasferimento comune) si cerca l'abbinamento uno a
   uno che, nell'ordine: abbina piu righe **del mese** possibile (le righe del giorno di margine fanno
   solo da contropartita e non "rubano" la coppia a una riga del mese), poi piu righe in tutto, poi
-  la data piu vicina, poi l'ordine stabile (data, `page_id`). Ricerca esatta per gruppi piccoli,
-  greedy per distanza oltre un limite (gruppi enormi non realistici). Il risultato non dipende
+  la data piu vicina, poi l'ordine stabile (data, `page_id`). Ricerca esatta fino a 10 uscite e 10
+  entrate collegate; oltre (gruppi enormi non realistici) il migliore, con le stesse priorita, fra
+  l'abbinamento in ordine usato prima e un greedy per distanza: mai peggio di prima. Il risultato non dipende
   dall'ordine di lettura e non cambia nei casi senza ambiguita. Limite inevitabile: con coppie
   uguali ai bordi la scelta favorisce l'assenza di anomalie nel mese; una gamba davvero mancante a
   cavallo puo restare nascosta se un'altra riga uguale del giorno di margine la copre.
 - **Giorno di margine con relation non risolta**: una gamba senza coppia non e "senza
-  contropartita" se c'e una riga con categoria (`Outcome` o `Income`) non riconosciuta, stesso
-  importo e data ±1 giorno: potrebbe essere la contropartita. Nel mese quella riga rende comunque il
+  contropartita" se c'e una riga "jolly" che puo esserne la contropartita: categoria non
+  riconosciuta solo sul lato opposto (per un'uscita solo `Income` non risolto, nessuna categoria
+  `Outcome`), stesso importo, data ±1 giorno, non una gamba di trasferimento. Ogni jolly copre una
+  sola gamba; le gambe del mese scelgono per prime (review Codex del blocco). Nel mese quella riga rende comunque il
   report `UNKNOWN`; nel giorno di margine non genera piu anomalie sul mese.
 - **Righe non valide fuori dal mese** (importo mancante o non valido, XOR, nessuna categoria): se
   rientrano nel periodo usato da una regola annuale attiva (da gennaio) o da un ciclo di busta
@@ -643,27 +646,32 @@ Blocco `report-edge-cases` (punto aperto 6 del checkpoint, salvo il ribasamento 
   correggere in Notion"). Con una regola annuale solo disattivata il mese non si blocca e la regola
   resta `DISABLED` senza valore. Quelle del mese restano anomalie con report `OK` (sono gia
   visibili nel mese). `/accantonamenti` tratta allo stesso modo le righe non valide nella sua
-  finestra (la riga di stato della busta lo faceva gia).
+  finestra che possono toccare una busta in corso (regola della review `envelope-command`).
 - **`Name` vuoto**: nuova anomalia `missing_name` ("nome mancante", nome mostrato come "(senza
   nome)"). Soluzione piu semplice coerente: una **spesa effettiva** senza nome rende il report
   `UNKNOWN` (`incomplete_data`) solo se puo toccare una regola a tag **attiva** nel suo periodo: un
   limite con filtro sui tag (e la categoria del filtro, se c'e) oppure un budget di categoria Notion
   con un'esclusione a tag su quella categoria. Altrimenti e solo un'anomalia. La riga di stato tace
-  se una spesa del mese senza nome puo toccare una regola a tag toccata dalla spesa salvata.
+  se una spesa del mese senza nome puo toccare una regola a tag toccata dalla spesa salvata, nella
+  versione di Notion se la mostra gia (scelta una volta dopo la lettura, per il controllo e per il
+  risultato).
 - **Motivi nel testo**: le righe da correggere mostrano il motivo quando non sono solo relation non
   risolte (stessa frase di prima in quel caso). Il JSON di `month_check` non cambia forma: le righe
   di `problem` restano senza codici.
 - **Righe senza data**: il conteggio compare anche con report `UNKNOWN` in `/report`,
   `month_check` e `/budget`, quando e disponibile (non dopo un errore di lettura o del motore).
 - **Confini UTC**: vedi "Righe Senza Data" (query dal giorno prima, confini locali esatti nel
-  gateway).
+  gateway). La data locale si calcola dall'intero oggetto `Date` di Notion: un orario senza offset
+  usa il suo `time_zone` (fuso sconosciuto = dato non valido), per il filtro, le righe e le date
+  delle buste.
 - **Relation troncata** (finding della review `envelope-command`): prima faceva fallire tutta la
   lettura (`unreachable`), anche per una riga del giorno di margine come domani in
   `/accantonamenti` o nella riga di stato. Ora il gateway scarta prima le righe fuori dal periodo
   per data locale e marca come non risolta (segnaposto `(relation troncata)` in
   `unresolved_relations`) una riga con relation troncata: nella finestra effettiva diventa "dati
   incompleti" con la riga elencata, nel margine e ignorata come le altre relation non risolte.
-  `review_labels` non propone mai modifiche per righe con relation non risolte.
+  `review_labels` non propone mai modifiche per righe con relation non risolte e, prima di
+  scrivere, rifiuta una pagina con relation `Outcome` o `Income` troncata (`StalePageError`).
 
 ## Velocita Della Riga Di Stato (2026-12-02)
 
