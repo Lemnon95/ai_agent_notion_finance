@@ -94,7 +94,14 @@ def load_status_text(
             row.date.month,
             calendar.monthrange(row.date.year, row.date.month)[1],
         )
-        rows = gateway.query_transactions(start, end)
+        # Un giorno di margine (il filtro di Notion su date con orario puo usare confini UTC), poi
+        # i confini locali prima dei controlli: conta solo il mese della data della spesa.
+        day = dt.timedelta(days=1)
+        rows = [
+            other
+            for other in gateway.query_transactions(start - day, end + day)
+            if other.date is not None and start <= other.date <= end
+        ]
         # Una riga con categoria o conto non riconosciuti potrebbe toccare le stesse regole: niente
         # stato basato su dati incompleti.
         if any(any(other.unresolved_relations.values()) for other in rows):

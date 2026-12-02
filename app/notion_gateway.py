@@ -163,6 +163,20 @@ class NotionGateway:
         income = self._list_titles_from_relation("Income")
         return Taxonomy(accounts=accounts, outcome_categories=outcome, income_categories=income)
 
+    def _require_tx_schema(self) -> None:
+        """
+        Schema minimo del DB delle transazioni per le letture del report.
+
+        Una colonna rinominata o di altro tipo darebbe righe lette a meta (es. relation sempre
+        vuote, entrate sparite): ``InvalidDataError``, mai conti parziali.
+        """
+        for prop_name, expected in TX_PROPS.items():
+            if self._prop_type(prop_name) != expected:
+                raise InvalidDataError(
+                    f"nel database delle transazioni manca la colonna {prop_name} "
+                    f"di tipo {expected}"
+                )
+
     def read_category_budgets(self) -> dict[str, Decimal]:
         """
         Legge i budget delle categorie Outcome dalla property numerica `Budget`.
@@ -175,6 +189,7 @@ class NotionGateway:
         categoria duplicata con budget diversi sollevano `InvalidDataError` con il solo nome della
         categoria, mai il valore.
         """
+        self._require_tx_schema()
         db_id = self._relation_db_id("Outcome")
         # Senza la colonna numerica le regole di categoria sparirebbero in silenzio: errore di
         # schema (report UNKNOWN), mai "nessun budget".
@@ -270,18 +285,28 @@ class NotionGateway:
         validate_envelopes(envelopes)
         return envelopes
 
+    def _label(self, page: dict[str, Any]) -> str:
+        """Nome della busta per un messaggio d'errore, oppure l'id se il titolo non si legge."""
+        try:
+            name = self._extract_title(page)
+        except (TypeError, AttributeError):
+            name = ""
+        return f"'{name}'" if name else cast(str, page["id"])
+
     def _envelope_from_page(self, page: dict[str, Any]) -> Envelope | None:
         """Converte una pagina Notion in ``Envelope``; ``None`` se la riga non e attiva."""
         props = cast(dict[str, Any], page.get("properties", {}))
         page_id = cast(str, page["id"])
-        # Nei messaggi il nome della busta se c'e, altrimenti l'id della pagina.
-        label = f"'{self._extract_title(page)}'" if self._extract_title(page) else page_id
         active = cast(dict[str, Any] | None, props.get("Attivo"))
         if not active or active.get("type") != "checkbox":
-            raise InvalidDataError(f"Property 'Attivo' mancante o non checkbox nella busta {label}")
+            raise InvalidDataError(
+                f"Property 'Attivo' mancante o non checkbox nella busta {self._label(page)}"
+            )
         checked = active.get("checkbox")
         if not isinstance(checked, bool):
-            raise InvalidDataError(f"Property 'Attivo' senza valore booleano nella busta {label}")
+            raise InvalidDataError(
+                f"Property 'Attivo' senza valore booleano nella busta {self._label(page)}"
+            )
         if not checked:
             return None
 
@@ -489,14 +514,7 @@ class NotionGateway:
         """
         if start > end:
             raise ValueError(f"Intervallo non valido: {start} > {end}")
-        # Una colonna rinominata o di altro tipo darebbe righe lette a meta (es. relation sempre
-        # vuote, entrate sparite): errore di schema, mai conti parziali.
-        for prop_name, expected in TX_PROPS.items():
-            if self._prop_type(prop_name) != expected:
-                raise InvalidDataError(
-                    f"nel database delle transazioni manca la colonna {prop_name} "
-                    f"di tipo {expected}"
-                )
+        self._require_tx_schema()
         flt: dict[str, Any] = {
             "and": [
                 {"property": "Date", "date": {"on_or_after": start.isoformat()}},
