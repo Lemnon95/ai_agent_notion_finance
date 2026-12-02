@@ -688,3 +688,32 @@ def test_status_line_is_silent_when_a_month_row_is_invalid(broken: StoredTx) -> 
 
     assert text is None
     assert [type(e) for e in errors] == [InvalidDataError]
+
+
+def test_status_line_uses_local_month_bounds_with_a_day_of_margin() -> None:
+    cfg = dataclasses.replace(CFG, rules=())
+    saved = NotionTx(
+        description="affitto extra",
+        amount=Decimal("10"),
+        date=dt.date(2026, 3, 10),
+        account="Conto Prova",
+        outcome_categories=["Casa"],
+    )
+    url = "https://www.notion.so/affitto-0123456789abcdef0123456789abcdef"
+    # Riga non valida del 1 aprile (locale) restituita da un filtro Notion in UTC: non e di marzo.
+    april = tx("a1", "5", dt.date(2026, 4, 1), "senza categoria")
+
+    class RecordingGateway(FakeGateway):
+        queries: list[tuple[dt.date, dt.date]] = []
+
+        def query_transactions(
+            self, start: dt.date, end: dt.date, *, include_undated: bool = False
+        ) -> list[StoredTx]:
+            self.queries.append((start, end))
+            return [*self.rows]  # ignora il filtro, come un confine UTC sfasato
+
+    gateway = RecordingGateway([*ROWS, april])
+    text = load_status_text(lambda: gateway, lambda: cfg, saved, url)
+
+    assert gateway.queries == [(dt.date(2026, 2, 28), dt.date(2026, 4, 1))]
+    assert text is not None and "Casa" in text

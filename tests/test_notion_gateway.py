@@ -1203,3 +1203,25 @@ def test_active_checkbox_error_names_the_envelope(monkeypatch: MonkeyPatch) -> N
     with pytest.raises(InvalidDataError, match="Attivo") as info:
         gateway.read_envelopes(ENV_DB)
     assert "Revisione caldaia" in str(info.value)
+
+
+# ---------- ricontrollo Codex report-integrity ----------
+
+
+def test_read_category_budgets_checks_the_transaction_schema_first(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    schema = _schema()
+    schema["Categoria"] = schema.pop("Outcome")
+    gateway, _ = _gateway(monkeypatch, props=schema)
+
+    with pytest.raises(InvalidDataError, match="Outcome"):
+        gateway.read_category_budgets()
+
+
+def test_inactive_envelope_with_a_malformed_title_is_skipped(monkeypatch: MonkeyPatch) -> None:
+    page = _env_page("e1", "Vecchia busta", attivo=False)
+    page["properties"]["Name"]["title"] = [{"plain_text": None}]
+    gateway, _ = _env_gateway(monkeypatch, [page])
+
+    assert gateway.read_envelopes(ENV_DB) == []
