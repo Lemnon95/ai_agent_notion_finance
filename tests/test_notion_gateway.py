@@ -459,6 +459,28 @@ def test_query_transactions_starts_a_day_early_and_applies_local_bounds(
 
 
 @pytest.mark.parametrize(
+    "date_obj",
+    [
+        # Orario senza offset con il fuso di Notion: 20:30 a New York = 02:30 dell'1/1 a Roma.
+        {"start": "2026-12-31T20:30:00.000", "end": None, "time_zone": "America/New_York"},
+        {"start": "2026-12-31T20:30:00.000-05:00", "end": None, "time_zone": "America/New_York"},
+    ],
+)
+def test_query_transactions_uses_the_time_zone_of_the_notion_date(
+    monkeypatch: MonkeyPatch, date_obj: dict[str, Any]
+) -> None:
+    page = _tx_page("tx-ny", "cena", 30, "2026-12-31")
+    page["properties"]["Date"]["date"] = date_obj
+    gateway, _ = _tx_gateway(monkeypatch, [page])
+
+    january = gateway.query_transactions(dt.date(2027, 1, 1), dt.date(2027, 1, 31))
+    december = gateway.query_transactions(dt.date(2026, 12, 1), dt.date(2026, 12, 31))
+
+    assert [(r.page_id, r.date) for r in january] == [("tx-ny", dt.date(2027, 1, 1))]
+    assert december == []
+
+
+@pytest.mark.parametrize(
     ("raw", "expected"),
     [
         ("2026-11-30", dt.date(2026, 11, 30)),
@@ -594,6 +616,29 @@ def test_update_categories_enforces_xor_before_writing(
 
 def test_update_categories_refuses_page_edited_since_preview(monkeypatch: MonkeyPatch) -> None:
     page = _current_page(last_edited_time="2026-11-05T08:00:00.000Z")
+    gateway, client = _update_gateway(monkeypatch, page)
+
+    with pytest.raises(notion_gateway.StalePageError):
+        gateway.update_categories(
+            "tx-1",
+            outcome=["Poker"],
+            income=None,
+            expected_last_edited_time=EDITED,
+            expected_outcome=["Wants"],
+            expected_income=[],
+        )
+
+    assert client.pages.updates == []
+
+
+@pytest.mark.parametrize("prop", ["Outcome", "Income"])
+def test_update_categories_refuses_a_truncated_relation(
+    monkeypatch: MonkeyPatch, prop: str
+) -> None:
+    # Review report-edge-cases: le prime categorie uguali all'anteprima non bastano se Notion ha
+    # troncato la relation (la pagina ha piu categorie di quelle lette).
+    page = _current_page()
+    page["properties"][prop]["has_more"] = True
     gateway, client = _update_gateway(monkeypatch, page)
 
     with pytest.raises(notion_gateway.StalePageError):

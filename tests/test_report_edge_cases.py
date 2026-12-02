@@ -274,6 +274,78 @@ def test_unresolved_margin_row_is_not_a_missing_partner() -> None:
     assert anomaly_codes(report) == {}
 
 
+def test_jolly_on_the_same_side_does_not_hide_the_anomaly() -> None:
+    # Review report-edge-cases: una riga con solo Outcome non risolto puo essere solo un'uscita.
+    rows = [
+        tx(
+            "m-out",
+            "50",
+            dt.date(2026, 10, 31),
+            "prelievo",
+            unresolved={"Outcome": ("id-sparito",)},
+        ),
+        out_leg("a-out", dt.date(2026, 11, 1)),
+    ]
+
+    report = month_report(rows, month=11)
+
+    assert anomaly_codes(report) == {"a-out": ("one_leg_transfer",)}
+
+
+def test_jolly_covers_the_month_leg_before_a_margin_leg() -> None:
+    rows = [
+        out_leg("a-out", dt.date(2026, 10, 31)),
+        tx(
+            "j-in",
+            "50",
+            dt.date(2026, 11, 1),
+            "prelievo",
+            accounts=("Contanti",),
+            unresolved=UNRESOLVED_IN,
+        ),
+        out_leg("b-out", dt.date(2026, 11, 1)),
+    ]
+
+    report = month_report(rows, month=11)
+
+    assert report.status == "UNKNOWN"  # la riga non risolta e del mese
+    october = month_report(rows, month=10)
+    november_ledger = {
+        entry.tx.page_id: entry.anomalies
+        for entry in build_ledger(
+            [r for r in rows if r.date is not None and r.date >= dt.date(2026, 10, 31)],
+            LEDGER,
+            period=(dt.date(2026, 11, 1), dt.date(2026, 11, 30)),
+        ).entries
+    }
+    assert "one_leg_transfer" not in november_ledger["b-out"]
+    assert "one_leg_transfer" in november_ledger["a-out"]
+    assert october.status == "OK"
+
+
+def test_a_transfer_leg_is_never_a_jolly_for_another_leg() -> None:
+    day = dt.date(2026, 3, 10)
+    half_resolved = tx(
+        "j-out",
+        "50",
+        day,
+        "prelievo",
+        outcome=("Prelievo",),
+        unresolved={"Income": ("id-sparito",)},
+    )
+
+    assert one_leg_ids([half_resolved, out_leg("a-out", day)]) == {"j-out", "a-out"}
+
+
+def test_large_component_is_never_worse_than_the_previous_pairing() -> None:
+    # Review report-edge-cases (P2): oltre il limite della ricerca esatta.
+    rows = [in_leg(f"i{n:02d}", dt.date(2026, 10, 31)) for n in range(12)]
+    rows += [out_leg(f"o{n:02d}", dt.date(2026, 11, 1)) for n in range(12)]
+    rows += [in_leg("i-nov", dt.date(2026, 11, 1)), out_leg("o-nov", dt.date(2026, 11, 2))]
+
+    assert anomaly_codes(month_report(rows, month=11)) == {}
+
+
 def test_unresolved_margin_row_with_another_amount_does_not_hide_the_anomaly() -> None:
     rows = [
         tx(
@@ -602,6 +674,43 @@ def test_status_line_is_silent_when_a_month_row_without_name_can_touch_its_tag_r
     assert shown is not None and "Caffè al bar" in shown
 
 
+def test_status_line_uses_the_notion_version_for_the_nameless_check() -> None:
+    # Review report-edge-cases: salvata in Casa, in Notion gia spostata in Svago; una spesa Svago
+    # senza nome rende sconosciuta la regola a tag di Svago, quindi niente stato.
+    svago_tag = Rule(
+        id="svago-caffe",
+        name="Caffè in Svago",
+        type="count_limit",
+        limit=Decimal("5"),
+        filter=RuleFilter(categories_any=frozenset({"Svago"}), tags_any=frozenset({"caffe"})),
+    )
+    casa = dataclasses.replace(CASA_BUDGET, source="toml")
+    cfg = dataclasses.replace(CFG, rules=(casa, svago_tag), envelopes_database_id=None)
+    page_id = "0123456789abcdef0123456789abcdef"
+    saved = NotionTx(
+        description="caffetteria centro",
+        amount=Decimal("2"),
+        date=dt.date(2026, 3, 10),
+        account="Conto Prova",
+        outcome_categories=["Casa"],
+    )
+    in_notion = tx(page_id, "2", dt.date(2026, 3, 10), "caffetteria centro", outcome=("Svago",))
+    nameless = tx("nn", "8", dt.date(2026, 3, 5), "", outcome=("Svago",))
+    errors: list[Exception] = []
+
+    text = load_status_text(
+        lambda: EnvelopeGateway([*MARCH_ROWS, in_notion, nameless], []),
+        lambda: cfg,
+        saved,
+        f"https://www.notion.so/caffe-{page_id}",
+        on_error=errors.append,
+        today=dt.date(2026, 3, 10),
+    )
+
+    assert text is None
+    assert [type(e) for e in errors] == [InvalidDataError]
+
+
 # ---------- 6. righe senza data anche con report UNKNOWN ----------
 
 
@@ -618,6 +727,12 @@ def _unknown_with_undated(undated: int | None) -> MonthReport:
             rows=(AnomalyRow("m8", dt.date(2026, 3, 4), "spesa", ("unresolved_relations",)),),
         ),
         undated_count=undated,
+    )
+
+
+def test_one_undated_row_is_singular() -> None:
+    assert "1 riga senza data (non attribuita al mese)" in render_month_report(
+        _unknown_with_undated(1)
     )
 
 
