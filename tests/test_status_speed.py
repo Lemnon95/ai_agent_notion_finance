@@ -17,6 +17,7 @@ import pytest
 import app.telegram_bot as bot
 from app import notion_gateway
 from app.analysis.envelopes import Envelope
+from app.analysis.errors import InvalidDataError
 from app.analysis.ledger import LedgerConfig
 from app.analysis.records import StoredTx
 from app.analysis.rules import Rule, RuleFilter
@@ -1108,7 +1109,7 @@ def test_recent_expense_moved_to_another_month_in_notion_is_not_added_back() -> 
     assert got == _status(rows, second, URL2)
 
 
-def test_rows_read_before_a_title_reload_use_the_reloaded_titles(
+def test_rename_seen_during_a_reload_fails_once_then_uses_the_new_titles(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gateway, client = _real_gateway(monkeypatch)
@@ -1116,12 +1117,15 @@ def test_rows_read_before_a_title_reload_use_the_reloaded_titles(
     dbs.tx_pages = [_tx_page("t1", outcome=("out-a",))]
     gateway.query_transactions(*NOV_RANGE)
 
-    # Categoria rinominata e categoria nuova: la rilettura dei titoli vale per tutte le righe.
+    # Categoria rinominata e categoria nuova: con titoli cambiati a meta lettura (e budget forse
+    # letti col vecchio nome) niente righe con titoli misti, ma un errore di dati.
     dbs.relation_pages["db-out"][0] = _title_page("out-a", "Ristoranti", 100)
     dbs.relation_pages["db-out"].append(_title_page("out-new", "Nuova"))
     dbs.tx_pages = [_tx_page("t1", outcome=("out-a",)), _tx_page("t2", outcome=("out-new",))]
-    rows = gateway.query_transactions(*NOV_RANGE)
+    with pytest.raises(InvalidDataError):
+        gateway.query_transactions(*NOV_RANGE)
 
+    rows = gateway.query_transactions(*NOV_RANGE)
     assert [r.outcome_categories for r in rows] == [("Ristoranti",), ("Nuova",)]
 
 
@@ -1185,3 +1189,66 @@ def test_unknown_tag_errors_do_not_repeat_the_tag(tmp_path: Path, snippet: str) 
     message = str(info.value).replace(str(path), "rules.toml")
     assert "tags_any" in message or "tag" in message
     assert "segretotag" not in message
+
+
+# --- correzioni dopo il ricontrollo Codex ----------------------------------------------------
+
+
+class FailingUndoService(BotService):
+    async def undo_last(self, chat_id: int | None) -> list[SavedTransaction]:
+        raise TimeoutError("token=segreto-123")
+
+
+def test_failed_undo_forgets_recent_saves_and_silences_pending_status() -> None:
+    chat = Chat([FIRST_RESULT, SECOND_RESULT])
+    chat.service = FailingUndoService([FIRST_RESULT, SECOND_RESULT])
+    chat.app.bot_data["finance_service"] = chat.service
+
+    async def scenario() -> None:
+        await chat.send()
+        await bot.cmd_annulla(chat._update(BotMessage()), chat.context)  # esito incerto
+        await chat.run_tasks()
+        await chat.send()
+        await chat.run_tasks()
+
+    asyncio.run(scenario())
+
+    # Lo stato della prima tace (annullamento forse avvenuto); la seconda non conta la prima.
+    assert len(chat.messages[0].replies) == 1
+    assert chat.messages[1].replies[-1] == _status(NOTION_ROWS, SECOND, URL2)
+
+
+def test_undo_in_progress_in_another_chat_silences_the_status() -> None:
+    chat = Chat([FIRST_RESULT])
+    chat.app.bot_data["undo_pending_chats"] = {99}
+
+    async def scenario() -> None:
+        await chat.send()
+        await chat.run_tasks()
+
+    asyncio.run(scenario())
+
+    assert len(chat.messages[0].replies) == 1
+
+
+def test_no_status_if_notion_already_shows_the_expense_in_another_month() -> None:
+    saved = ntx("glovo cena", "22", dt.date(2026, 11, 30))
+    moved = stored(ID1, "22", dt.date(2026, 12, 1), "glovo cena", "Eating Out")
+
+    assert _status([*NOTION_ROWS, moved], saved, URL1) is None
+
+
+def test_renamed_category_seen_during_a_reload_gives_invalid_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway, client = _real_gateway(monkeypatch)
+    dbs = client.databases
+    assert gateway.read_category_budgets() == {"Eating Out": Decimal("100")}
+
+    # Rinomina e categoria nuova dopo la lettura dei budget: i budget in mano sono del vecchio nome.
+    dbs.relation_pages["db-out"][0] = _title_page("out-a", "Ristoranti", 100)
+    dbs.relation_pages["db-out"].append(_title_page("out-new", "Nuova"))
+    dbs.tx_pages = [_tx_page("t1", outcome=("out-a",)), _tx_page("t2", outcome=("out-new",))]
+
+    with pytest.raises(InvalidDataError):
+        gateway.query_transactions(*NOV_RANGE)
