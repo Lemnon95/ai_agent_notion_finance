@@ -81,23 +81,22 @@ def _positive_amount(value: object, field: str) -> Decimal:
     """Importo da stringa decimale o intero TOML: positivo, finito, ``Decimal``.
 
     I float TOML sono rifiutati per non introdurre errori di rappresentazione; il messaggio nomina
-    sempre il campo (``limit``, ``monthly_goal``, ``annual_goal``).
+    sempre il campo (``limit``, ``monthly_goal``, ``annual_goal``) e mai il valore respinto, che
+    potrebbe finire nei log o su stderr.
     """
     if isinstance(value, bool) or isinstance(value, float):
-        raise ValueError(f"{field} deve essere un numero decimale positivo, trovato {value!r}")
+        raise ValueError(f"{field} deve essere un numero decimale positivo")
     if isinstance(value, int):
         amount = Decimal(value)
     elif isinstance(value, str):
         try:
             amount = Decimal(value)
         except InvalidOperation as exc:
-            raise ValueError(
-                f"{field} deve essere un numero decimale positivo, trovato {value!r}"
-            ) from exc
+            raise ValueError(f"{field} deve essere un numero decimale positivo") from exc
     else:
-        raise ValueError(f"{field} deve essere un numero decimale positivo, trovato {value!r}")
+        raise ValueError(f"{field} deve essere un numero decimale positivo")
     if not valid_amount(amount):
-        raise ValueError(f"{field} deve essere un numero decimale positivo, trovato {value!r}")
+        raise ValueError(f"{field} deve essere un numero decimale positivo")
     return amount
 
 
@@ -167,13 +166,13 @@ def _load_rules(path: Path, data: Mapping[str, object], tags: frozenset[str]) ->
 
         raw_type = raw_rule.get("type")
         if not isinstance(raw_type, str) or raw_type not in _VALID_RULE_TYPES:
-            raise ValueError(f"{path}: la regola '{rule_id}' ha un 'type' non valido: {raw_type!r}")
+            raise ValueError(f"{path}: la regola '{rule_id}' ha un 'type' non valido")
         rule_type = cast(RuleType, raw_type)
 
         limit = _positive_amount(raw_rule.get("limit"), f"limit (regola '{rule_id}')")
         if rule_type == "count_limit" and limit != limit.to_integral_value():
             raise ValueError(
-                f"{path}: limit (regola '{rule_id}') di un conteggio deve essere intero: {limit}"
+                f"{path}: limit (regola '{rule_id}') di un conteggio deve essere intero"
             )
         rule_filter = _rule_filter(path, raw_rule.get("filter"), rule_id, tags)
         if rule_type != "minimum_savings" and not (
