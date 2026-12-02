@@ -903,3 +903,26 @@ class NotionGateway:
         page = cast(dict[str, Any], self.client.pages.retrieve(page_id=page_id))
         # Solo un vero booleano conferma: una risposta ambigua lascia il piano bloccato.
         return page.get("archived") is True or page.get("in_trash") is True
+
+    def read_transaction(self, page_id: str) -> StoredTx | None:
+        """
+        Una transazione letta per id (sola lettura), ``None`` se archiviata o nel cestino.
+
+        Serve alla riga di stato per le pagine appena salvate che la query per data non restituisce
+        ancora (o non piu, se la data e stata cambiata a mano): la versione di Notion prevale sulla
+        copia locale. Stessa conversione e stessi controlli dei titoli di ``query_transactions``.
+        """
+        self._fresh_title_dbs.clear()
+        self._titles_renamed = False
+        self._require_tx_schema()
+        page = cast(dict[str, Any], self.client.pages.retrieve(page_id=page_id))
+        if page.get("archived") is True or page.get("in_trash") is True:
+            return None
+        row = self._stored_tx_from_page(page)
+        if self._fresh_title_dbs:
+            row = self._stored_tx_from_page(page)
+        if self._titles_renamed:
+            raise InvalidDataError(
+                "categorie o conti rinominati in Notion durante la lettura: riprova"
+            )
+        return row

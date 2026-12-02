@@ -23,8 +23,10 @@ import threading
 import time
 from collections.abc import Callable
 from decimal import Decimal
+from typing import cast
 
 from .analysis.envelopes import Envelope
+from .analysis.errors import InvalidDataError
 from .analysis.records import StoredTx
 from .month_report_service import ReportGateway, close_gateway
 
@@ -104,6 +106,19 @@ class CachedReportGateway:
             try:
                 gateway = self._ensure_gateway()
                 return gateway.query_transactions(start, end, include_undated=include_undated)
+            except Exception:
+                self._drop()
+                raise
+
+    def read_transaction(self, page_id: str) -> StoredTx | None:
+        """Una transazione letta per id: sempre delegata a Notion, mai in cache."""
+        with self._lock:
+            try:
+                gateway = self._ensure_gateway()
+                read = getattr(gateway, "read_transaction", None)
+                if not callable(read):
+                    raise InvalidDataError("lettura per id non disponibile")
+                return cast(StoredTx | None, read(page_id))
             except Exception:
                 self._drop()
                 raise

@@ -444,8 +444,10 @@ CFG = FinanceRules(
 
 
 def test_invalid_row_in_the_window_makes_the_envelope_balances_unknown() -> None:
-    broken = tx("bad", "12", dt.date(2026, 11, 3), "pagamento senza categoria")
-    old = tx("old", "9", dt.date(2026, 1, 20), "riga vecchia senza categoria")
+    # Dopo il merge della review envelope-command: conta solo una riga non valida che puo toccare
+    # una busta in corso (parola chiave), e il testo e quello di /accantonamenti di main.
+    broken = tx("bad", "12", dt.date(2026, 11, 3), "bollo auto senza categoria")
+    old = tx("old", "9", dt.date(2026, 1, 20), "bollo auto vecchio senza categoria")
     gateway = EnvelopeGateway([*MARCH_ROWS, broken, old], [ENVELOPE])
 
     overview = load_envelope_overview(lambda: gateway, CFG, today=TODAY)
@@ -456,8 +458,8 @@ def test_invalid_row_in_the_window_makes_the_envelope_balances_unknown() -> None
         ("bad", ("no_category",))
     ]
     text = render_envelope_overview(overview)
-    assert "Dati incompleti: 1 movimento da correggere in Notion." in text
-    assert "03/11/2026 — pagamento senza categoria — senza categoria" in text
+    assert "Dati incompleti: 1 movimento non valido o non riconosciuto" in text
+    assert "03/11/2026 — bollo auto senza categoria — senza categoria" in text
 
 
 def test_unresolved_rows_keep_the_previous_text() -> None:
