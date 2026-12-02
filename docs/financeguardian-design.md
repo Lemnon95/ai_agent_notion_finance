@@ -503,7 +503,8 @@ periodo, cosi i report passati non cambiano.
   vecchio, da ottobre dal nuovo; un pagamento del 15/09 va al vecchio, uno del 16/09 al nuovo. La
   quota di un ciclo non cambia quando lo si chiude.
 - **Chiusa a meta mese**: nel report di quel mese compaiono **entrambi** i cicli, prima il vecchio
-  (icona 🔒, "chiusa il GG/MM/AAAA", stato "ciclo chiuso", saldo alla chiusura) poi il nuovo. Un
+  (icona 🔒, "chiusa il GG/MM/AAAA", stato "ciclo chiuso", saldo alla chiusura) poi il nuovo (a
+  parita di data saldo il ciclo chiuso viene prima). Un
   ciclo chiuso non e mai "da ribasare"; puo essere "scoperta" se e stato chiuso in negativo. Nei
   mesi precedenti alla chiusura il ciclo compare come allora (in corso, anche "da ribasare");
   dopo il mese di chiusura non compare piu.

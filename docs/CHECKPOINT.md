@@ -5,7 +5,7 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 [`financeguardian-design.md`](financeguardian-design.md) (prevalgono le sezioni "Architettura Del
 Motore" e "Decisioni Del 2026-11-30"); lo schema Notion in [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-02 (blocco `status-speed` su branch, da verificare e mergiare)
+**Ultimo aggiornamento:** 2026-12-02 (blocco `envelope-cycles` su branch, da verificare e mergiare)
 
 ## Dove Siamo
 
@@ -14,9 +14,9 @@ esistente. **Phase 1 completa al 2026-12-01: passi 1–9 in `main`** (pushati da
 `make check` verde (648 test). Punti aperti in ordine di priorita nella sezione "Punti Aperti";
 la Phase 2 dipende dalla decisione sull'hosting. Dopo la Phase 1: blocco `allowlist-all` (punto
 aperto 1) e blocco `report-integrity` (punto aperto 2) in `main` locale (non ancora pushati al
-2026-12-02); blocco `transfer-atomic` (punti aperti 1 e 3) in `main` locale; blocco `status-speed`
-(punti aperti 4, 5 e 7) sul branch `feat/status-speed`, `make check` verde (924 test), non ancora in
-`main`.
+2026-12-02); blocco `transfer-atomic` (punti aperti 1 e 3) e blocco `status-speed` (punti aperti
+4, 5 e 7) in `main` locale; blocco `envelope-cycles` (ribasamento del punto aperto 6) sul branch
+`feat/envelope-cycles`, `make check` verde (982 test), non ancora in `main`.
 
 Fatto il 2026-11-30:
 
@@ -228,7 +228,8 @@ bordi; un errore di validazione del TOML puo ripetere il valore respinto su stde
 - **Per l'utente**: dopo il merge **riavviare il bot** (report, `/budget` e riga di stato leggono
   le buste); dal mese **successivo** a quello di scadenza il report segna la busta "da
   ribasare": aggiornare in Notion `Saldo iniziale`, `Data saldo iniziale` (a fine
-  giornata, dopo i pagamenti) e la nuova `Scadenza`/`Importo previsto`.
+  giornata, dopo i pagamenti) e la nuova `Scadenza`/`Importo previsto` (procedura **superata** dal
+  blocco `envelope-cycles`: ora si chiude la riga con `Chiusa il` e se ne crea una nuova).
 
 ## Dopo Phase 1 – Blocco allowlist-all
 
@@ -413,6 +414,48 @@ punti aperti 4, 5 e 7.
   state riviste da Codex.
 - **Per l'utente**: dopo il merge **riavviare il bot**. Nessuna nuova voce di configurazione.
 
+## Dopo Phase 1 – Blocco envelope-cycles
+
+Fatto il 2026-12-02 sul branch `feat/envelope-cycles` (merge dall'orchestratore principale). Chiude
+la parte del punto aperto 6 sul ribasamento.
+
+- **Regola** (decisione dell'utente): ribasare una busta = **chiudere la riga attuale** con la nuova
+  property facoltativa `Chiusa il` (date) del DB `Accantonamenti` e **crearne una nuova** con lo
+  stesso nome, saldo e data del ribasamento. Ogni riga e un ciclo; il motore usa per ogni
+  transazione e mese il ciclo valido allora, quindi i report passati (budget, risparmio libero,
+  progressivo annuale, anomalie) non cambiano. Dettagli nel design, sezione "Cicli Delle Buste
+  (2026-12-02)"; procedura in `notion-schema.md`.
+- **Confine**: righe del ciclo con data > data saldo e <= `Chiusa il` (il giorno di chiusura e del
+  ciclo vecchio); quote fino al mese di chiusura incluso, il ciclo nuovo matura dal mese dopo: nel
+  mese di chiusura quota e pagamenti contati una volta. Nel report di quel mese compaiono entrambi
+  i cicli (il vecchio con 🔒 "chiusa il ...", mai "da ribasare").
+- **Validazione**: stesso nome ammesso solo per cicli senza sovrapposizioni (al massimo uno in
+  corso), stesso `Tipo`; bankroll: al massimo uno in corso e cicli senza sovrapposizioni anche con
+  nomi diversi; `Chiusa il` prima della data saldo non valida. Errori → "Dati in Notion non validi"
+  col nome della busta. `Attivo` falso resta per le righe create per errore; per chiudere una busta
+  si usa `Chiusa il`.
+- **Retrocompatibile**: senza la property `Chiusa il` tutto come prima; se c'e deve essere `date`.
+  JSON di `month_check`: nessuna chiave nuova (il ciclo chiuso ha il flag `closed`). La query parte
+  dalla data saldo piu vecchia dei soli cicli mostrati nel mese. Testo: quando una busta e "da
+  ribasare" una riga spiega la procedura.
+- Verifica reale in sola lettura: JSON di `month_check` di novembre e dicembre 2026 **identico a
+  quello del codice di `main`** letto sugli stessi dati (la property non esiste ancora nel DB
+  reale); anche il testo identico prima delle correzioni della review.
+- Test: `tests/test_envelope_cycles.py` (66 test); `make check` verde (990 test).
+- Worker DeepSeek: 1 run (motore, report, servizio: 40 passi, circa 0,029 $), nessun test toccato;
+  gateway e testo dall'orchestratore.
+- Review Codex: 1 P1, 1 P2, 2 P3. Non corretto il P1 (righe con orario del 1 gennaio perse dal
+  filtro UTC di Notion quando un ciclo chiuso non allarga piu la query): e il limite gia noto del
+  punto aperto 6 ("confini UTC ... inizio anno"), presente anche senza buste; correzione possibile
+  in un blocco a parte (query dal 31 dicembre). Corretti dall'orchestratore, test prima: property
+  di una busta che non e un oggetto (anche `Attivo` e `Tipo`) → dati non validi col nome della
+  busta invece di "Notion non raggiungibile"; a parita di data saldo il ciclo chiuso precede quello
+  in corso; test della riga di stato dopo una chiusura e dell'ambiguita storica fra buste diverse.
+  Nessun ricontrollo (nessun P1 accettato).
+- **Per l'utente**: dopo il merge **riavviare il bot**; poi creare in Notion la property `Chiusa il`
+  (date) nel DB `Accantonamenti` (lo fa l'orchestratore principale, su richiesta) e da li ribasare
+  con la nuova procedura (sezione "In Attesa Dall'Utente").
+
 ## Punti Aperti (Dopo La Phase 1, In Ordine Di Priorita)
 
 Nessuno blocca l'uso. Dettagli nelle sezioni dei passi qui sopra. Verificati sul codice dalla
@@ -432,9 +475,9 @@ review Codex della documentazione del 2026-12-01.
    spese recenti). Restano accettati: modifica manuale della pagina in Notion nei secondi del calcolo
    o, per una spesa recente, cestino a mano entro 5 minuti.
 6. **Report, casi rari**: abbinamento greedy dei trasferimenti (piu categorie di trasferimento
-   sulla stessa riga; piu coppie uguali ai bordi di mesi adiacenti); il ribasamento di una busta
-   riscrive la classificazione dei mesi passati (i pagamenti del ciclo chiuso tornano spese);
-   righe non valide (importo mancante, XOR, senza categoria) fuori dal mese usate da regole
+   sulla stessa riga; piu coppie uguali ai bordi di mesi adiacenti); ~~il ribasamento di una busta
+   riscrive la classificazione dei mesi passati~~ (**chiuso** dal blocco `envelope-cycles`: si
+   ribasa con una riga nuova e `Chiusa il`); righe non valide (importo mancante, XOR, senza categoria) fuori dal mese usate da regole
    annuali o saldi delle buste non segnalate; relation non risolta nel giorno di margine → falsa
    anomalia "trasferimento senza contropartita"; riga con `Name` vuoto che sfugge alle regole a
    tag senza anomalia; filtro Notion con confini UTC per righe con orario inserite a mano (inizio
@@ -451,7 +494,8 @@ review Codex della documentazione del 2026-12-01.
 
 ## Prossimi Passi Possibili
 
-- Merge di `feat/status-speed` dopo la verifica dell'orchestratore principale.
+- Merge di `feat/envelope-cycles` dopo la verifica dell'orchestratore principale, poi creazione
+  della property `Chiusa il` (date) nel DB `Accantonamenti`.
 - Phase 2: decisione sull'hosting (vedi `hosting-feasibility.md`), poi avvisi di rinnovo del DB
   `Subscriptions` e notifiche programmate con deduplica.
 - Domande aperte del design (rimborsi, storage per Phase 2–3, schema del DB `Subscriptions`).
@@ -477,8 +521,17 @@ richiedono e chiedere all'utente solo quando si arriva a uno di quelli.
   Una riga diventa pagamento di una busta solo se: busta attiva, riga con categoria, parola
   chiave a parola intera nel `Name`, data strettamente successiva alla data saldo (rettifiche e
   poker hanno precedenza).
-- Ribasare in Notion le buste che il report segna "da ribasare" (dal mese dopo la scadenza),
-  sapendo che il ribasamento cambia i report dei mesi passati (punto aperto 6).
+- Ribasare in Notion le buste che il report segna "da ribasare" (dal mese dopo la scadenza), dopo
+  il merge di `envelope-cycles` e la creazione della property `Chiusa il` (date) nel DB
+  `Accantonamenti`, con la **nuova procedura** (i mesi passati restano fermi):
+  1. sulla riga attuale della busta scrivere in `Chiusa il` la data del ribasamento (a fine
+     giornata, dopo aver registrato i pagamenti del giorno);
+  2. creare una riga nuova con lo stesso `Name`, `Data saldo iniziale` = quella data, `Saldo
+     iniziale` = saldo della busta quel giorno (dal report), nuova `Scadenza` e `Importo previsto`
+     (o `Quota manuale`), stesse `Parole chiave`, `Attivo` spuntato.
+  Per chiudere una busta che non serve piu basta il passo 1; non togliere `Attivo` (la riga
+  sparirebbe anche dai mesi passati). Non modificare `Saldo iniziale` o `Data saldo iniziale` di una
+  riga gia usata: riscriverebbe la storia.
 - Push dei commit successivi a quelli gia pushati (lo fa l'utente).
 
 ## Problemi Noti
