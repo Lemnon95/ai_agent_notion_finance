@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .analysis.envelopes import (
     Envelope,
+    current_cycles,
     envelope_report,
     matching_envelopes,
     sinking_matcher,
@@ -77,8 +78,9 @@ def _envelope_payment_text(
     if not matches:  # pragma: no cover - il chiamante classifica prima come ``sinking``
         return None
     cycle = matches[0]
-    # Un pagamento datato nel ciclo gia chiuso non muove il ciclo in corso.
-    if cycle.closed_on is not None:
+    # Solo un ciclo in corso oggi, come in /accantonamenti: un pagamento datato in un ciclo gia
+    # chiuso (anche oggi) non muove la busta attuale.
+    if cycle not in current_cycles(envelopes, today):
         return None
 
     end = max(today, row.date)
@@ -96,6 +98,10 @@ def _envelope_payment_text(
             return None
         read_matches = matching_envelopes(found, envelopes)
         if not read_matches or read_matches[0].page_id != cycle.page_id:
+            return None
+        # Modificata a mano in Notion non e piu un pagamento (poker, rettifica, entrata): niente
+        # riga "dopo questo pagamento".
+        if classify(found, cfg.ledger, matcher) != "sinking" or not found.outcome_categories:
             return None
     else:
         rows.append(row)
