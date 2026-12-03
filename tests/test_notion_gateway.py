@@ -1413,3 +1413,135 @@ def test_envelope_dates_use_the_time_zone_and_reject_a_malformed_one(
     else:
         with pytest.raises(InvalidDataError, match="Revisione caldaia"):
             gateway.read_envelopes(ENV_DB)
+
+
+# --- blocco free-savings: lettura del conto centrale ------------------------------------------
+
+
+def _account_page(page_id: str, title: str, starting: Any) -> dict[str, Any]:
+    page = _page(page_id, title)
+    if starting is not ...:
+        page["properties"]["Starting Balance"] = {"type": "number", "number": starting}
+    return page
+
+
+ACCOUNT_SCHEMA: dict[str, Any] = {
+    "Name": {"type": "title"},
+    "Starting Balance": {"type": "number"},
+    "Current Balance": {"type": "formula"},
+}
+
+
+def _account_gateway(
+    monkeypatch: MonkeyPatch,
+    accounts: list[dict[str, Any]],
+    tx_pages: list[dict[str, Any]],
+    schema: dict[str, Any] | None = None,
+) -> tuple[NotionGateway, FakeTxDatabases]:
+    gateway, client = _gateway(
+        monkeypatch,
+        pages={
+            "db-acc": accounts,
+            "db-out": [_page("out-casa", "Casa")],
+            "db-inc": [_page("inc-salary", "Salary")],
+        },
+    )
+    dbs = FakeTxDatabases(client.databases.props, client.databases.pages, tx_pages)
+    dbs.schemas["db-acc"] = ACCOUNT_SCHEMA if schema is None else schema
+    client.databases = dbs
+    return gateway, dbs
+
+
+def test_read_account_reads_starting_balance_and_every_row_of_the_account(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    accounts = [
+        _account_page("acc-other", "Altro Conto", 5),
+        _account_page("acc-cc", "Conto Centrale", 1000.5),
+    ]
+    tx_pages = [
+        _tx_page("t1", "stipendio", 200, "2026-11-01", account=("acc-cc",), income=("inc-salary",)),
+        _tx_page("t2", "affitto", 50, "2026-11-02", account=("acc-cc",), outcome=("out-casa",)),
+        _tx_page("t3", "senza data", 10, None, account=("acc-cc",), income=("inc-salary",)),
+    ]
+    gateway, dbs = _account_gateway(monkeypatch, accounts, tx_pages)
+
+    data = gateway.read_account("Conto Centrale")
+
+    assert data.starting_balance == Decimal("1000.5")
+    assert isinstance(data.starting_balance, Decimal)
+    assert [r.page_id for r in data.rows] == ["t1", "t2", "t3"]
+    assert data.rows[0].accounts == ("Conto Centrale",)
+    assert data.rows[0].income_categories == ("Salary",)
+    assert data.rows[1].outcome_categories == ("Casa",)
+    assert data.rows[2].date is None
+    # Tutte le righe del conto, anche senza data: filtro sulla sola relation, paginato.
+    assert len(dbs.tx_queries) == 2
+    assert dbs.tx_queries[0]["filter"] == {
+        "property": "Account",
+        "relation": {"contains": "acc-cc"},
+    }
+    assert [q.get("start_cursor") for q in dbs.tx_queries[1:]] == ["2"]
+
+
+def test_read_account_with_empty_starting_balance_starts_from_zero(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    gateway, _ = _account_gateway(
+        monkeypatch, [_account_page("acc-cc", "Conto Centrale", None)], []
+    )
+
+    data = gateway.read_account("Conto Centrale")
+
+    assert data.starting_balance == Decimal("0")
+    assert data.rows == ()
+
+
+@pytest.mark.parametrize(
+    "accounts",
+    [
+        [_account_page("acc-other", "Altro Conto", 5)],
+        [
+            _account_page("acc-cc", "Conto Centrale", 1),
+            _account_page("acc-cc-2", "Conto Centrale", 2),
+        ],
+    ],
+    ids=["missing", "duplicate"],
+)
+def test_read_account_requires_exactly_one_account_with_that_name(
+    monkeypatch: MonkeyPatch, accounts: list[dict[str, Any]]
+) -> None:
+    gateway, dbs = _account_gateway(monkeypatch, accounts, [])
+
+    with pytest.raises(InvalidDataError, match="Conto Centrale"):
+        gateway.read_account("Conto Centrale")
+    assert dbs.tx_queries == []
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"Name": {"type": "title"}},
+        {"Name": {"type": "title"}, "Starting Balance": {"type": "rich_text"}},
+    ],
+    ids=["missing", "not-a-number"],
+)
+def test_read_account_requires_a_numeric_starting_balance_column(
+    monkeypatch: MonkeyPatch, schema: dict[str, Any]
+) -> None:
+    gateway, _ = _account_gateway(
+        monkeypatch, [_account_page("acc-cc", "Conto Centrale", 1)], [], schema=schema
+    )
+
+    with pytest.raises(InvalidDataError, match="Starting Balance"):
+        gateway.read_account("Conto Centrale")
+
+
+@pytest.mark.parametrize("bad", [True, float("nan"), float("inf")])
+def test_read_account_rejects_a_malformed_starting_balance(
+    monkeypatch: MonkeyPatch, bad: Any
+) -> None:
+    gateway, _ = _account_gateway(monkeypatch, [_account_page("acc-cc", "Conto Centrale", bad)], [])
+
+    with pytest.raises(InvalidDataError, match="Conto Centrale"):
+        gateway.read_account("Conto Centrale")

@@ -17,9 +17,11 @@ from telegram.ext import CommandHandler
 import app.telegram_bot as bot
 from app.analysis.envelopes import Envelope, current_cycles, envelope_report, sinking_matcher
 from app.analysis.errors import InvalidDataError
+from app.analysis.free_savings import AccountRows, FreeSavings
 from app.analysis.ledger import LedgerConfig, build_ledger
 from app.analysis.records import StoredTx
-from app.envelope_service import EnvelopeOverview, load_envelope_overview
+from app.analysis.report import AnomalyRow, ReportProblem
+from app.envelope_service import EnvelopeOverview, FreeSavingsView, load_envelope_overview
 from app.envelope_text import (
     ENVELOPES_NOT_CONFIGURED_TEXT,
     render_envelope_overview,
@@ -31,6 +33,7 @@ from app.month_report_service import load_month_report
 from app.report_text import REBASE_HINT
 from app.settings import settings
 from app.status_line_service import load_status_text
+from app.ux import fmt_amount_eur, fmt_date
 
 LEDGER = LedgerConfig(
     transfer_categories=frozenset({"Trasferimento"}),
@@ -916,3 +919,324 @@ def test_payment_of_a_cycle_closing_today_gives_no_status() -> None:
     text, _ = _status(envelopes=envelopes)
 
     assert text is None
+
+
+# --- blocco free-savings: risparmi liberi in /accantonamenti -----------------------------------
+
+FREE_ACCOUNT = "Conto Prova"
+CFG_FREE = dataclasses.replace(CFG, free_savings_account=FREE_ACCOUNT)
+# Saldo a oggi: 1000 + 200 - 50 + 10 (senza data) = 1160; la riga di domani non conta.
+ACCOUNT_DATA = AccountRows(
+    Decimal("1000"),
+    (
+        tx("a1", "200", dt.date(2026, 11, 5), "stipendio", income=("Stipendio",)),
+        tx("a2", "50", dt.date(2026, 12, 1), "spesa", outcome=("Spesa",)),
+        tx("a3", "999", dt.date(2026, 12, 3), "futuro", income=("Stipendio",)),
+        tx("a4", "10", None, "senza data", income=("Altro",)),
+    ),
+)
+
+
+class AccountGateway(FakeGateway):
+    def __init__(
+        self,
+        rows: list[StoredTx],
+        envelopes: list[Envelope] | None = None,
+        *,
+        account: AccountRows = ACCOUNT_DATA,
+        account_error: Exception | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(rows, envelopes, **kwargs)
+        self.account = account
+        self.account_error = account_error
+
+    def read_account(self, name: str) -> AccountRows:
+        self.calls.append(("account", name))
+        if self.account_error is not None:
+            raise self.account_error
+        return self.account
+
+
+def _free_overview(
+    gateway: FakeGateway, cfg: FinanceRules = CFG_FREE, errors: list[Exception] | None = None
+) -> EnvelopeOverview:
+    on_error = None if errors is None else errors.append
+    return load_envelope_overview(lambda: gateway, cfg, today=TODAY, on_error=on_error)
+
+
+def _expected_reserves(overview: EnvelopeOverview) -> tuple[Decimal, Decimal]:
+    envelopes = sum(
+        (max(Decimal(0), i.report.balance) for i in overview.items if i.report.kind != "bankroll"),
+        Decimal(0),
+    )
+    bankroll = sum(
+        (max(Decimal(0), i.report.balance) for i in overview.items if i.report.kind == "bankroll"),
+        Decimal(0),
+    )
+    return envelopes, bankroll
+
+
+def test_free_savings_are_computed_from_the_account_and_the_current_cycles() -> None:
+    gateway = AccountGateway(ROWS)
+
+    overview = _free_overview(gateway)
+
+    assert overview.problem is None
+    assert overview.items
+    assert overview.free is not None
+    assert overview.free.account == FREE_ACCOUNT
+    assert overview.free.problem is None
+    savings = overview.free.savings
+    assert savings is not None
+    envelopes, bankroll = _expected_reserves(overview)
+    assert bankroll > 0
+    assert savings.account_balance == Decimal("1160")
+    assert (savings.envelopes, savings.bankroll) == (envelopes, bankroll)
+    assert savings.free == Decimal("1160") - envelopes - bankroll
+    assert (savings.future_rows, savings.undated_rows) == (1, 1)
+    assert ("account", FREE_ACCOUNT) in gateway.calls
+    assert gateway.closed == 1
+
+
+def test_free_savings_are_absent_without_the_config() -> None:
+    gateway = AccountGateway(ROWS)
+
+    overview = _free_overview(gateway, CFG)
+
+    assert overview.free is None
+    assert all(call[0] != "account" for call in gateway.calls)
+
+
+def test_free_savings_need_the_envelopes_config() -> None:
+    gateway = AccountGateway(ROWS)
+
+    overview = load_envelope_overview(
+        lambda: gateway,
+        dataclasses.replace(CFG_NO_ENV, free_savings_account=FREE_ACCOUNT),
+        today=TODAY,
+    )
+
+    assert overview.configured is False
+    assert overview.free is None
+
+
+def test_free_savings_without_cycles_are_the_account_balance() -> None:
+    gateway = AccountGateway(ROWS, envelopes=[])
+
+    overview = _free_overview(gateway)
+
+    assert overview.items == ()
+    assert overview.free is not None and overview.free.savings is not None
+    assert overview.free.savings.free == Decimal("1160")
+    assert gateway.closed == 1
+
+
+def test_invalid_account_data_keeps_the_envelopes_visible() -> None:
+    errors: list[Exception] = []
+    gateway = AccountGateway(
+        ROWS, account_error=InvalidDataError("il conto Conto Prova non esiste in Notion")
+    )
+
+    overview = _free_overview(gateway, errors=errors)
+
+    assert overview.problem is None
+    assert overview.items
+    assert overview.free is not None
+    assert overview.free.savings is None
+    assert overview.free.problem == ReportProblem(
+        kind="invalid_data", detail="il conto Conto Prova non esiste in Notion"
+    )
+    assert len(errors) == 1
+    assert gateway.closed == 1
+
+
+def test_unreachable_account_keeps_the_envelopes_visible_without_details() -> None:
+    errors: list[Exception] = []
+    gateway = AccountGateway(
+        ROWS, account_error=ConnectionError("https://api.notion.com token=segreto-123")
+    )
+
+    overview = _free_overview(gateway, errors=errors)
+
+    assert overview.items
+    assert overview.free is not None
+    assert overview.free.problem == ReportProblem(kind="unreachable")
+    assert len(errors) == 1
+    assert "segreto" not in render_envelope_overview(overview)
+
+
+def test_invalid_account_rows_make_free_savings_unknown_with_the_rows() -> None:
+    bad = dataclasses.replace(ACCOUNT_DATA.rows[0], page_id="a-xor", outcome_categories=("Spesa",))
+    gateway = AccountGateway(ROWS, account=AccountRows(Decimal("1000"), (bad,)))
+
+    overview = _free_overview(gateway)
+
+    assert overview.items
+    assert overview.free is not None and overview.free.problem is not None
+    assert overview.free.problem.kind == "incomplete_data"
+    assert [r.page_id for r in overview.free.problem.rows] == ["a-xor"]
+    assert overview.free.problem.rows[0].codes == ("xor_violation",)
+
+
+def test_envelope_problem_hides_free_savings() -> None:
+    gateway = AccountGateway(ROWS, fail_on="query")
+
+    overview = _free_overview(gateway)
+
+    assert overview.problem is not None
+    assert overview.free is None
+
+
+def test_gateway_without_account_reader_is_an_engine_error_for_free_savings() -> None:
+    gateway = FakeGateway(ROWS)
+
+    overview = _free_overview(gateway)
+
+    assert overview.items
+    assert overview.free is not None
+    assert overview.free.problem == ReportProblem(kind="engine_error")
+
+
+# --- testo -------------------------------------------------------------------------------------
+
+
+def test_render_shows_the_free_savings_block_after_the_envelopes() -> None:
+    overview = _free_overview(AccountGateway(ROWS))
+    assert overview.free is not None and overview.free.savings is not None
+    savings = overview.free.savings
+
+    text = render_envelope_overview(overview)
+    lines = text.splitlines()
+
+    header = lines.index(f"💶 Risparmi liberi su {FREE_ACCOUNT}")
+    assert header > lines.index(next(line for line in lines if line.startswith("Saldi con la")))
+    assert lines[header - 1] == ""
+    assert lines[header + 1 : header + 5] == [
+        f"Saldo del conto: {fmt_amount_eur(savings.account_balance)}",
+        f"− Buste: {fmt_amount_eur(savings.envelopes)}",
+        f"− Bankroll: {fmt_amount_eur(savings.bankroll)}",
+        f"= Risparmi liberi: {fmt_amount_eur(savings.free)}",
+    ]
+    assert "ℹ️ 1 movimento con data futura non contato." in lines
+    assert "ℹ️ 1 movimento senza data contato nel saldo, come in Notion." in lines
+    assert lines[-1] == "ℹ️ Non contati i soldi sugli altri conti."
+
+
+def _view(savings: FreeSavings | None = None, problem: ReportProblem | None = None) -> str:
+    overview = EnvelopeOverview(
+        TODAY,
+        configured=True,
+        items=(),
+        free=FreeSavingsView(account=FREE_ACCOUNT, savings=savings, problem=problem),
+    )
+    return render_envelope_overview(overview)
+
+
+def test_render_flags_uncovered_envelopes_negative_free_and_plurals() -> None:
+    savings = FreeSavings(
+        account=FREE_ACCOUNT,
+        account_balance=Decimal("100"),
+        envelopes=Decimal("80"),
+        bankroll=Decimal("25"),
+        free=Decimal("-5"),
+        uncovered=("Bollo auto", "Bankroll prova"),
+        future_rows=2,
+        undated_rows=3,
+    )
+
+    lines = _view(savings).splitlines()
+
+    assert "Nessuna busta in corso." in lines
+    assert f"= Risparmi liberi: {fmt_amount_eur(Decimal('-5'))}" in lines
+    assert "⚠️ Bollo auto è scoperta: contata 0." in lines
+    assert "⚠️ Bankroll prova è scoperta: contata 0." in lines
+    assert "❌ Buste e bankroll superano il saldo del conto." in lines
+    assert "ℹ️ 2 movimenti con data futura non contati." in lines
+    assert "ℹ️ 3 movimenti senza data contati nel saldo, come in Notion." in lines
+
+
+def test_render_omits_zero_counters_and_warnings() -> None:
+    savings = FreeSavings(
+        account=FREE_ACCOUNT,
+        account_balance=Decimal("100"),
+        envelopes=Decimal("0"),
+        bankroll=Decimal("0"),
+        free=Decimal("100"),
+        uncovered=(),
+        future_rows=0,
+        undated_rows=0,
+    )
+
+    text = _view(savings)
+
+    assert "data futura" not in text
+    assert "senza data" not in text
+    assert "scoperta" not in text
+    assert "superano" not in text
+    assert text.splitlines()[-1] == "ℹ️ Non contati i soldi sugli altri conti."
+
+
+@pytest.mark.parametrize(
+    ("problem", "line"),
+    [
+        (
+            ReportProblem(kind="invalid_data", detail="il conto Conto Prova non esiste in Notion"),
+            "❔ Risparmi liberi sconosciuti: il conto Conto Prova non esiste in Notion.",
+        ),
+        (
+            ReportProblem(kind="unreachable"),
+            "❔ Risparmi liberi sconosciuti: Notion non è raggiungibile.",
+        ),
+        (
+            ReportProblem(kind="engine_error"),
+            "❔ Risparmi liberi sconosciuti: errore nel calcolo.",
+        ),
+    ],
+)
+def test_render_free_savings_problems(problem: ReportProblem, line: str) -> None:
+    lines = _view(problem=problem).splitlines()
+
+    assert f"💶 Risparmi liberi su {FREE_ACCOUNT}" in lines
+    assert lines[-1] == line
+    assert not any(item.startswith("= Risparmi liberi") for item in lines)
+
+
+def test_render_incomplete_account_rows() -> None:
+    problem = ReportProblem(
+        kind="incomplete_data",
+        rows=(
+            AnomalyRow(page_id="p1", date=None, name="senza data", codes=("missing_amount",)),
+            AnomalyRow(
+                page_id="p2",
+                date=dt.date(2026, 11, 4),
+                name="doppio conto",
+                codes=("multiple_accounts",),
+            ),
+        ),
+    )
+
+    lines = _view(problem=problem).splitlines()
+
+    assert "❔ Risparmi liberi sconosciuti: 2 movimenti del conto da correggere in Notion:" in lines
+    assert "senza data — senza data — importo mancante" in lines
+    assert f"{fmt_date(dt.date(2026, 11, 4))} — doppio conto — collegata a più conti" in lines
+
+
+def test_render_incomplete_single_row_is_singular() -> None:
+    problem = ReportProblem(
+        kind="incomplete_data",
+        rows=(
+            AnomalyRow(page_id="p1", date=dt.date(2026, 11, 1), name="x", codes=("xor_violation",)),
+        ),
+    )
+
+    text = _view(problem=problem)
+
+    assert "❔ Risparmi liberi sconosciuti: 1 movimento del conto da correggere in Notion:" in text
+
+
+def test_render_without_free_savings_has_no_block() -> None:
+    overview = _free_overview(AccountGateway(ROWS), CFG)
+
+    assert "Risparmi liberi" not in render_envelope_overview(overview)
