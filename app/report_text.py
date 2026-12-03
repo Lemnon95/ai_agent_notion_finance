@@ -46,6 +46,7 @@ CODE_LABELS = {
     "one_leg_transfer": "trasferimento senza contropartita",
     "probable_unlabeled_poker": "probabile poker non etichettato",
     "ambiguous_envelope": "collegata a più buste",
+    "multiple_accounts": "collegata a più conti",
     "missing_name": "nome mancante",
 }
 
