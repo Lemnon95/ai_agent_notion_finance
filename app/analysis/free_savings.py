@@ -70,6 +70,8 @@ def _problem_codes(row: StoredTx) -> tuple[str, ...]:
         codes.append("no_category")
     if row.amount is None:
         codes.append("missing_amount")
+    elif not row.amount.is_finite():
+        codes.append("invalid_amount")
     return tuple(codes)
 
 
@@ -79,8 +81,9 @@ def account_balance(account: str, data: AccountRows, today: dt.date) -> AccountB
 
     Le righe con data dopo oggi non contano (e sono contate in ``future_rows``). Una riga di un
     altro conto senza relation non risolte e ignorata; una riga con problemi (relation non risolte,
-    piu conti, XOR violato, nessuna categoria, importo mancante) finisce in ``problems`` e non
-    entra nel saldo. Le righe senza data contano come in Notion e sono contate in ``undated_rows``.
+    piu conti, XOR violato, nessuna categoria, importo mancante o non valido) finisce in
+    ``problems`` e non entra nel saldo. Le righe senza data contano come in Notion e sono contate
+    in ``undated_rows``.
     """
     balance = data.starting_balance
     future_rows = 0

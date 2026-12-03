@@ -145,6 +145,13 @@ def test_invalid_rows_up_to_today_make_the_balance_incomplete() -> None:
     assert result.future_rows == 1
 
 
+def test_non_finite_amount_is_an_invalid_row() -> None:
+    result = balance_of(row("nan", "NaN", dt.date(2026, 11, 1), outcome=("Casa",)))
+
+    assert result.balance == Decimal("1000")
+    assert [p.codes for p in result.problems] == [("invalid_amount",)]
+
+
 # --- risparmi liberi: conto − buste − bankroll, saldi negativi contati zero ------------------
 
 
