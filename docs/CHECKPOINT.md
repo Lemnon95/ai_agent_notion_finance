@@ -25,12 +25,20 @@ brainstorming Sol + agente Claude approvato dall'utente. Regole in
 Commit `2b3c054..` (test red, due run del worker DeepSeek, un fix dell'orchestratore, documenti),
 `make check` verde (1204 test). Prova in sola lettura su Notion il 2026-12-03: saldo calcolato
 uguale a `Current Balance`. Sezione `[free_savings]` gia aggiunta al TOML locale.
-**Review Codex non fatta** (limite d'uso esaurito fino alle 15:01 del 2026-12-03): da lanciare
-sull'intervallo `8c839b7..<ultimo commit del blocco>` con il brief `.tmp/review-free-savings.md`
-(da riscrivere se `.tmp/` e stata pulita).
+Review Codex High il 2026-12-03 pomeriggio: 6 P1 e 1 P2. Corretti tre P1 nella lettura del conto
+(titoli dei conti presi dalla lettura appena fatta, non dalla cache; pagina del conto o righe con
+property omesse = dati non validi; stessa riga in due pagine della paginazione = dati non validi).
+Non corretti, rischi residui accettati dall'orchestratore e da rivedere con l'utente:
+- un movimento registrato nei pochi secondi fra la lettura delle buste e quella del conto puo
+  spostare per una volta i liberi (al comando successivo tornano giusti);
+- `[free_savings]` non valida nel TOML blocca tutti i comandi come oggi ogni errore del TOML
+  (stesso comportamento di `[envelopes]`);
+- importi enormi (oltre ~10^28) perdono precisione; un conto con piu di due decimali puo mostrare
+  la sottrazione arrotondata con 1 centesimo di differenza (P2).
+La query delle buste (`query_transactions`) non controlla ancora le righe ripetute fra le pagine:
+stesso rischio del P1 corretto qui, preesistente.
 
-**Prossimo lavoro: review Codex di `free-savings`, poi studio della Phase 2** (sezione "Prossimi
-Passi").
+**Prossimo lavoro: studio della Phase 2** (sezione "Prossimi Passi").
 
 ## In Attesa Dall'Utente
 
@@ -62,7 +70,8 @@ Passi").
 
 ## Prossimi Passi
 
-- **Review Codex del blocco `free-savings`** (vedi sopra) e correzioni dei P1.
+- Da decidere: controllo delle righe ripetute fra le pagine anche in `query_transactions` (stesso
+  P1 corretto in `read_account`, preesistente).
 - Proposta da decidere con l'utente: DB Notion "Istantanee" scritto dal bot su comando (data,
   saldo, buste, bankroll, liberi), per vedere i liberi in Notion e per la quadratura (design,
   sezione "Risparmi Liberi Sul Conto Centrale").
