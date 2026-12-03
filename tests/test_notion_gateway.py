@@ -1545,3 +1545,55 @@ def test_read_account_rejects_a_malformed_starting_balance(
 
     with pytest.raises(InvalidDataError, match="Conto Centrale"):
         gateway.read_account("Conto Centrale")
+
+
+# --- review Codex free-savings: letture parziali o cambiate durante la lettura -----------------
+
+
+def test_read_account_uses_the_current_titles_of_the_accounts(monkeypatch: MonkeyPatch) -> None:
+    tx_pages = [
+        _tx_page("t1", "spesa", 50, "2026-11-01", account=("acc-cc",), outcome=("out-casa",))
+    ]
+    gateway, dbs = _account_gateway(
+        monkeypatch, [_account_page("acc-cc", "Vecchio Nome", 100)], tx_pages
+    )
+    gateway.read_taxonomy()  # cache con il vecchio titolo, come dopo la query delle buste
+    dbs.pages["db-acc"][0] = _account_page("acc-cc", "Conto Centrale", 100)
+
+    data = gateway.read_account("Conto Centrale")
+
+    assert data.rows[0].accounts == ("Conto Centrale",)
+
+
+def test_read_account_rejects_an_account_page_without_starting_balance(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    gateway, _ = _account_gateway(monkeypatch, [_account_page("acc-cc", "Conto Centrale", ...)], [])
+
+    with pytest.raises(InvalidDataError, match="Conto Centrale"):
+        gateway.read_account("Conto Centrale")
+
+
+@pytest.mark.parametrize("prop", ["Date", "Amount", "Account", "Outcome", "Income"])
+def test_read_account_rejects_rows_with_omitted_properties(
+    monkeypatch: MonkeyPatch, prop: str
+) -> None:
+    page = _tx_page("t1", "spesa", 50, "2027-01-01", account=("acc-cc",), outcome=("out-casa",))
+    del page["properties"][prop]
+    gateway, _ = _account_gateway(
+        monkeypatch, [_account_page("acc-cc", "Conto Centrale", 1)], [page]
+    )
+
+    with pytest.raises(InvalidDataError):
+        gateway.read_account("Conto Centrale")
+
+
+def test_read_account_rejects_a_row_repeated_across_pages(monkeypatch: MonkeyPatch) -> None:
+    first = _tx_page("t1", "spesa", 50, "2026-11-01", account=("acc-cc",), outcome=("out-casa",))
+    second = _tx_page("t2", "spesa", 50, "2026-11-02", account=("acc-cc",), outcome=("out-casa",))
+    gateway, _ = _account_gateway(
+        monkeypatch, [_account_page("acc-cc", "Conto Centrale", 1000)], [first, second, first]
+    )
+
+    with pytest.raises(InvalidDataError, match="riprova"):
+        gateway.read_account("Conto Centrale")
