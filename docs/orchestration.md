@@ -168,3 +168,11 @@ Linux in WSL), con la review High lanciata dall'orchestratore principale fra due
 - La review tutta in WSL (`scripts/codex_review_wsl.sh`) e piu veloce di quella con la copia su
   Windows: usata per tutti i blocchi del 2026-12-02.
 
+
+## Lezioni Apprese (Risparmi Liberi, 2026-12-03)
+
+- Un run del worker e rimasto fermo 80 minuti senza un solo evento (`.jsonl` vuoto, nessun file
+  toccato); rilanciato identico e finito in pochi minuti. Lanciare il worker con un limite,
+  `timeout 1500 opencode run ...`, e controllare dopo pochi minuti che il `.jsonl` cresca.
+- Limite d'uso di Codex esaurito a meta giornata: il blocco e andato in `main` con `make check`
+  verde e una prova in sola lettura su Notion; la review si fa dopo, sull'intervallo di commit.

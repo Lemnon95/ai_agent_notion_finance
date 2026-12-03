@@ -36,6 +36,26 @@ Regole applicative:
 Il bot legge i titoli dalla property `Name`. L'elenco reale si legge da Notion
 (`make taxonomy-dump`) e non va copiato nei documenti; nei test si usa una tassonomia finta.
 
+Property rilevate il 2026-12-03:
+
+- `Name`: `title`
+- `Starting Balance`: `number`. Saldo di partenza del conto. **Letto dal bot** per i risparmi
+  liberi (vuoto = 0). La colonna e obbligatoria solo se `[free_savings]` e configurata.
+- `Income`, `Outcome`: `rollup` (somma) di `Income Counter` / `Outcome Counter` delle transazioni.
+- `Current Balance`: `formula` `Starting Balance - Outcome + Income`.
+- `This Month Income`, `This Month Outcome`: `rollup` del mese corrente; `Balance Label`,
+  `Cash Flow Label`, `Divider`: formule di sola visualizzazione.
+- `Transactions`: relation inversa; `🗃️ Subscriptions`: relation.
+
+Nel DB transazioni `Income Counter` vale `Amount` se la riga ha `Income` e non `Outcome`;
+`Outcome Counter` il contrario; una riga con entrambe o con nessuna vale 0. Nessun filtro per data:
+`Current Balance` conta anche le righe senza data e quelle con data futura.
+
+Il bot **non legge** rollup e formule: per i risparmi liberi ricalcola il saldo con la stessa regola
+dalle transazioni del conto, ma fino a oggi (vedi
+[`financeguardian-design.md`](financeguardian-design.md#risparmio-libero)). Il valore coincide con
+`Current Balance` a meno delle righe con data futura e delle righe non valide, che il bot segnala.
+
 ## Outcome
 
 Esempi di categorie reali:

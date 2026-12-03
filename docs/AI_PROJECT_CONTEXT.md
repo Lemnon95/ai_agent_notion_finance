@@ -107,7 +107,9 @@ Responsabile di:
   paginata, ordinata per `Date` e creazione; restituisce `StoredTx` con `Decimal`, date locali
   `Europe/Rome`, titoli delle relation e id non risolti in `unresolved_relations`). Base del
   motore FinanceGuardian (`app/analysis/`, Phase 1 completa: report, `/budget`, `/report`,
-  `/accantonamenti`, riga di stato; stato in `docs/CHECKPOINT.md`).
+  `/accantonamenti`, riga di stato; stato in `docs/CHECKPOINT.md`);
+- leggere saldo iniziale e tutte le righe di un conto con `read_account(name)` (sola lettura, per
+  i risparmi liberi di `/accantonamenti`, `app/analysis/free_savings.py`).
 
 Schema minimo richiesto nel DB principale:
 

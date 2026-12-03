@@ -448,7 +448,49 @@ tracciato in Notion: il bankroll misura la parte sui conti.
 - **Stock dei liberi** = liquidita reale totale − bankroll − buste. Non si memorizza. Il controllo
   di quadratura e sulla liquidita di **tutti** i conti (non solo quello centrale, per i soldi in
   transito verso i conti di spesa): stock dei liberi ≥ 0 e variazione reale tra due istantanee ≈
-  flusso calcolato.
+  flusso calcolato. **Quadratura non implementata.**
+
+### Risparmi Liberi Sul Conto Centrale (2026-12-03)
+
+Implementazione dello stock limitata al conto centrale, decisa con l'utente dopo un brainstorming
+fra due pareri indipendenti (Codex Sol e un agente Claude). Mostrata in `/accantonamenti`, dopo le
+buste:
+
+```
+💶 Risparmi liberi su <conto>
+Saldo del conto: …
+− Buste: …
+− Bankroll: …
+= Risparmi liberi: …
+```
+
+- **Configurazione**: `[free_savings] account = "<titolo del conto nel DB Accounts>"` nel TOML
+  locale. Senza la sezione (o senza `[envelopes]`) il blocco non compare.
+- **Saldo del conto** (`app/analysis/free_savings.py`, `account_balance`): `Starting Balance` del
+  conto + righe con sola `Income` − righe con sola `Outcome`, di **ogni** tipo del ledger
+  (trasferimenti, rettifiche, poker compresi): e la regola di `Current Balance` in Notion (vedi
+  [`notion-schema.md`](notion-schema.md#accounts)), ricalcolata dal bot perche il motore non legge
+  formule e rollup e perche la lettura via API dei rollup su molte righe puo essere incompleta.
+  Differenze volute: le righe con **data futura** non contano (il saldo e "a oggi") e sono indicate
+  a parte; le righe **senza data** contano come in Notion e sono indicate a parte.
+- **Righe non valide** del conto fino a oggi (entrata e uscita insieme, nessuna categoria, importo
+  mancante o non valido, relation non risolte, piu conti sulla stessa riga): liberi sconosciuti con
+  l'elenco delle righe da correggere, mai un numero parziale.
+- **Cosa si sottrae**: i cicli in corso a oggi con la quota del mese gia maturata (gli stessi
+  mostrati sopra). Le buste e il bankroll con **saldo negativo contano zero** e sono segnalati
+  ("scoperta: contata 0"): sottrarre un saldo negativo gonfierebbe i liberi, perche il pagamento e
+  gia uscito dal conto. Il bankroll si sottrae per intero: misura gia solo la parte sui conti.
+- **Soldi in transito** su altri conti (pagamenti di buste e depositi poker partono spesso da un
+  conto di spesa): non contati; il messaggio lo dice sempre. Per un periodo breve i liberi possono
+  risultare piu alti.
+- **Errori**: un problema del conto (non trovato, duplicato, `Starting Balance` non numerico,
+  Notion irraggiungibile) mostra il motivo ma lascia visibili le buste; un problema delle buste
+  nasconde i liberi. Liberi negativi: avviso "buste e bankroll superano il saldo del conto".
+- **Non fatto, per scelta**: nessuna scrittura in Notion (saldi nelle buste o formula nel DB
+  `Accounts`: il numero resterebbe fermo all'ultima scrittura e il DB buste e solo letto); niente
+  report mensile e riga di stato. **Proposta per dopo**: DB "Istantanee" scritto su comando (data,
+  saldo, buste, bankroll, liberi), base per la quadratura e sostituto della pagina di ripartizione
+  scritta a mano.
 
 ### Decisioni Del Passo 9 (2026-12-01)
 

@@ -6,9 +6,9 @@ prossimi passi, cosa aspetta l'utente). Le decisioni di dettaglio stanno in
 Motore" e "Decisioni Del 2026-11-30" e quelle datate 2026-12-02); lo schema Notion in
 [`notion-schema.md`](notion-schema.md).
 
-**Ultimo aggiornamento:** 2026-12-02 (documentazione corretta dopo la review Codex `docs-points`;
-checkpoint accorciato). Lo storico dettagliato di passi e blocchi (run del worker, finding di ogni
-review, misure) e nella versione precedente: `git show e6e24a1:docs/CHECKPOINT.md`.
+**Ultimo aggiornamento:** 2026-12-03 (blocco `free-savings`: risparmi liberi in
+`/accantonamenti`). Lo storico dettagliato di passi e blocchi fino al 2026-12-02 (run del worker,
+finding di ogni review, misure) e nella versione precedente: `git show e6e24a1:docs/CHECKPOINT.md`.
 
 ## Dove Siamo
 
@@ -18,11 +18,24 @@ esistente. **Phase 1 completa** (passi 1–9, 2026-12-01) e **punti aperti 1–8
 review Codex. Resta rinviata solo la relation `Accantonamento` compilata dall'LLM (punto 8); restano
 i rischi residui accettati elencati sotto.
 
-**Prossimo lavoro: studio della Phase 2** (sezione "Prossimi Passi").
+**2026-12-03, blocco `free-savings`**: `/accantonamenti` mostra dopo le buste i risparmi liberi
+del conto centrale (saldo del conto fino a oggi − buste − bankroll, negativi contati zero), dal
+brainstorming Sol + agente Claude approvato dall'utente. Regole in
+[`financeguardian-design.md`](financeguardian-design.md#risparmi-liberi-sul-conto-centrale-2026-12-03).
+Commit `2b3c054..` (test red, due run del worker DeepSeek, un fix dell'orchestratore, documenti),
+`make check` verde (1204 test). Prova in sola lettura su Notion il 2026-12-03: saldo calcolato
+uguale a `Current Balance`. Sezione `[free_savings]` gia aggiunta al TOML locale.
+**Review Codex non fatta** (limite d'uso esaurito fino alle 15:01 del 2026-12-03): da lanciare
+sull'intervallo `8c839b7..<ultimo commit del blocco>` con il brief `.tmp/review-free-savings.md`
+(da riscrivere se `.tmp/` e stata pulita).
+
+**Prossimo lavoro: review Codex di `free-savings`, poi studio della Phase 2** (sezione "Prossimi
+Passi").
 
 ## In Attesa Dall'Utente
 
-- **Push di `main` e riavvio del bot**: senza riavvio mancano la correzione della macro del cibo
+- **Push di `main` e riavvio del bot**: senza riavvio mancano i risparmi liberi in
+  `/accantonamenti` (2026-12-03), la correzione della macro del cibo
   fuori casa (commit `9ccc377`) e, se non gia riavviato dopo i blocchi del 2026-12-02,
   `/accantonamenti` e l'allowlist su tutti i messaggi. `TELEGRAM_ALLOWED_USER_IDS` e gia nel `.env`
   (2026-12-02).
@@ -48,6 +61,11 @@ i rischi residui accettati elencati sotto.
   modificare `Saldo iniziale` o `Data saldo iniziale` di una riga gia usata.
 
 ## Prossimi Passi
+
+- **Review Codex del blocco `free-savings`** (vedi sopra) e correzioni dei P1.
+- Proposta da decidere con l'utente: DB Notion "Istantanee" scritto dal bot su comando (data,
+  saldo, buste, bankroll, liberi), per vedere i liberi in Notion e per la quadratura (design,
+  sezione "Risparmi Liberi Sul Conto Centrale").
 
 - **Studio della Phase 2** (chiesto dall'utente il 2026-12-02): aggiornare
   [`hosting-feasibility.md`](hosting-feasibility.md) (scelta AWS Lambda del 2026-11-11, pacchetto
