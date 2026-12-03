@@ -652,7 +652,13 @@ class NotionGateway:
         titolo esatto fra tutte le pagine (duplicati compresi) e legge tutte le transazioni con
         relation ``Account`` che contiene la pagina del conto, senza filtro per data. Gli id delle
         relation sono risolti come in ``query_transactions`` (rilettura una volta e errore se un
-        titolo e stato rinominato durante la lettura).
+        titolo e stato rinominato durante la lettura); i titoli dei conti si prendono dalla lettura
+        appena fatta, non dalla cache, cosi un conto rinominato non perde le sue righe.
+
+        Una lettura parziale o cambiata durante la lettura e ``InvalidDataError``, mai un saldo
+        sbagliato: pagina del conto senza ``Starting Balance``, righe senza una delle property del
+        calcolo (``Amount``, ``Date``, ``Account``, ``Outcome``, ``Income``), la stessa riga in due
+        pagine della paginazione.
         """
         self._require_tx_schema()
         db_id = self._relation_db_id("Account")
@@ -675,6 +681,10 @@ class NotionGateway:
 
         self._fresh_title_dbs.clear()
         self._titles_renamed = False
+        # Titoli dei conti appena letti: la cache puo avere un titolo vecchio (es. dalla query
+        # delle buste) e le righe del conto ne uscirebbero in silenzio.
+        self._fill_title_caches(db_id, pages)
+        self._fresh_title_dbs.add(db_id)
         flt: dict[str, Any] = {
             "property": "Account",
             "relation": {"contains": cast(str, account_page["id"])},
@@ -698,6 +708,11 @@ class NotionGateway:
             cursor = _next_cursor(q)
             if cursor is None:
                 break
+        ids = [cast(str, page["id"]) for page in tx_pages]
+        if len(set(ids)) != len(ids):
+            raise InvalidDataError("righe del conto cambiate durante la lettura: riprova")
+        if not self._pages_have(tx_pages, ("Amount", "Date", *RELATION_PROPS)):
+            raise InvalidDataError("lettura incompleta delle righe del conto: riprova")
         out = [self._stored_tx_from_page(page) for page in tx_pages]
         # Titoli letti o riletti durante la conversione (conto o categoria nuovi/rinominati): le
         # righe gia convertite potrebbero avere i titoli vecchi, quindi si riconverte tutto.
@@ -711,8 +726,10 @@ class NotionGateway:
 
     @staticmethod
     def _starting_balance(page: dict[str, Any], name: str) -> Decimal:
-        """``Starting Balance`` della pagina conto: assente o vuoto vale zero, mai il valore."""
+        """``Starting Balance`` del conto: vuoto vale zero, assente e errore; mai il valore."""
         props = cast(dict[str, Any], page.get("properties", {}))
+        if "Starting Balance" not in props:
+            raise InvalidDataError(f"lettura incompleta del conto {name}: manca Starting Balance")
         raw = cast(dict[str, Any], props.get("Starting Balance") or {}).get("number")
         if raw is None:
             return Decimal(0)
