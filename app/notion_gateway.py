@@ -14,6 +14,7 @@ from notion_client.errors import HTTPResponseError
 
 from .analysis.envelopes import Envelope, EnvelopeKind, validate_envelopes
 from .analysis.errors import InvalidDataError
+from .analysis.free_savings import AccountRows
 from .analysis.records import StoredTx
 from .models import NotionTx
 from .settings import settings
@@ -642,6 +643,85 @@ class NotionGateway:
             url=url if isinstance(url, str) else None,
             last_edited_time=last_edited if isinstance(last_edited, str) else None,
         )
+
+    def read_account(self, name: str) -> AccountRows:
+        """
+        Saldo iniziale e righe del conto ``name`` dal database ``Account`` (sola lettura).
+
+        Verifica lo schema del DB conti (colonna numerica ``Starting Balance``), cerca il conto per
+        titolo esatto fra tutte le pagine (duplicati compresi) e legge tutte le transazioni con
+        relation ``Account`` che contiene la pagina del conto, senza filtro per data. Gli id delle
+        relation sono risolti come in ``query_transactions`` (rilettura una volta e errore se un
+        titolo e stato rinominato durante la lettura).
+        """
+        self._require_tx_schema()
+        db_id = self._relation_db_id("Account")
+        db = cast(dict[str, Any], self.client.databases.retrieve(db_id))
+        schema = cast(dict[str, Any], db.get("properties", {}))
+        starting_schema = cast(dict[str, Any], schema.get("Starting Balance") or {})
+        if starting_schema.get("type") != "number":
+            raise InvalidDataError(
+                "nel database dei conti manca la colonna Starting Balance di tipo numero"
+            )
+        wanted = name.strip()
+        pages = self._query_all_pages(db_id)
+        matches = [page for page in pages if self._extract_title(page) == wanted]
+        if not matches:
+            raise InvalidDataError(f"il conto {name} non esiste in Notion")
+        if len(matches) > 1:
+            raise InvalidDataError(f"ci sono piu conti {name} in Notion")
+        account_page = matches[0]
+        starting_balance = self._starting_balance(account_page, name)
+
+        self._fresh_title_dbs.clear()
+        self._titles_renamed = False
+        flt: dict[str, Any] = {
+            "property": "Account",
+            "relation": {"contains": cast(str, account_page["id"])},
+        }
+        tx_pages: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {
+                "database_id": self.db_id,
+                "filter": flt,
+                "sorts": [
+                    {"property": "Date", "direction": "ascending"},
+                    {"timestamp": "created_time", "direction": "ascending"},
+                ],
+                "page_size": 100,
+            }
+            if cursor:
+                kwargs["start_cursor"] = cursor
+            q = cast(dict[str, Any], self.client.databases.query(**kwargs))
+            tx_pages.extend(cast(list[dict[str, Any]], q.get("results", [])))
+            cursor = _next_cursor(q)
+            if cursor is None:
+                break
+        out = [self._stored_tx_from_page(page) for page in tx_pages]
+        # Titoli letti o riletti durante la conversione (conto o categoria nuovi/rinominati): le
+        # righe gia convertite potrebbero avere i titoli vecchi, quindi si riconverte tutto.
+        if self._fresh_title_dbs:
+            out = [self._stored_tx_from_page(page) for page in tx_pages]
+        if self._titles_renamed:
+            raise InvalidDataError(
+                "categorie o conti rinominati in Notion durante la lettura: riprova"
+            )
+        return AccountRows(starting_balance=starting_balance, rows=tuple(out))
+
+    @staticmethod
+    def _starting_balance(page: dict[str, Any], name: str) -> Decimal:
+        """``Starting Balance`` della pagina conto: assente o vuoto vale zero, mai il valore."""
+        props = cast(dict[str, Any], page.get("properties", {}))
+        raw = cast(dict[str, Any], props.get("Starting Balance") or {}).get("number")
+        if raw is None:
+            return Decimal(0)
+        if isinstance(raw, bool) or not isinstance(raw, int | float):
+            raise InvalidDataError(f"Starting Balance del conto {name} non valido")
+        value = Decimal(str(raw))
+        if not value.is_finite():
+            raise InvalidDataError(f"Starting Balance del conto {name} non valido")
+        return value
 
     def query_transactions(
         self, start: dt.date, end: dt.date, *, include_undated: bool = False

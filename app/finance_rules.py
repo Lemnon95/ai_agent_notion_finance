@@ -43,6 +43,7 @@ class FinanceRules:
     rules: tuple[Rule, ...]
     budget_exclusions: tuple[BudgetExclusion, ...]
     envelopes_database_id: str | None = None
+    free_savings_account: str | None = None
 
 
 def _string_list(path: Path, value: object, label: str) -> tuple[str, ...]:
@@ -59,6 +60,7 @@ _FILTER_KEYS = frozenset({"categories_any", "tags_any"})
 _RESERVED_PREFIXES = ("savings:", "budget:")
 _EXCLUSION_KEYS = frozenset({"category", "tags_any"})
 _ENVELOPES_KEYS = frozenset({"database_id"})
+_FREE_SAVINGS_KEYS = frozenset({"account"})
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
@@ -275,6 +277,25 @@ def _load_envelopes_database_id(path: Path, data: Mapping[str, object]) -> str |
     return value
 
 
+def _load_free_savings_account(path: Path, data: Mapping[str, object]) -> str | None:
+    """Nome del conto centrale dalla sezione opzionale ``[free_savings]``.
+
+    Sezione assente: calcolo disattivato (``None``). Se presente, ``account`` e obbligatorio e
+    deve essere una stringa non vuota dopo ``strip()``; il valore viene salvato senza spazi ai
+    bordi. Chiavi sconosciute o valori non validi sollevano ``ValueError``.
+    """
+    if "free_savings" not in data:
+        return None
+    section = _section(data, "free_savings", path)
+    unknown = sorted(set(section) - _FREE_SAVINGS_KEYS)
+    if unknown:
+        raise ValueError(f"{path}: [free_savings] ha campi sconosciuti: {', '.join(unknown)}")
+    value = section.get("account")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{path}: [free_savings] account deve essere una stringa non vuota")
+    return value.strip()
+
+
 def load_finance_rules(path: Path = DEFAULT_RULES_PATH) -> FinanceRules:
     """Legge la configurazione completa delle regole dal TOML.
 
@@ -347,6 +368,7 @@ def load_finance_rules(path: Path = DEFAULT_RULES_PATH) -> FinanceRules:
         rules=_load_rules(path, data, known_tags),
         budget_exclusions=_load_budget_exclusions(path, data, known_tags),
         envelopes_database_id=_load_envelopes_database_id(path, data),
+        free_savings_account=_load_free_savings_account(path, data),
     )
 
 

@@ -45,3 +45,9 @@ tags_any = ["streaming"]
 # Senza questa sezione le buste sono disattivate.
 # [envelopes]
 # database_id = "00000000-0000-0000-0000-000000000000"
+
+# Risparmi liberi in /accantonamenti: nome del conto centrale (titolo nel DB Accounts di Notion).
+# Saldo del conto (come Current Balance, fino a oggi) meno buste e bankroll.
+# Serve anche [envelopes]. Senza questa sezione il calcolo e disattivato.
+# [free_savings]
+# account = "Nome del conto"
